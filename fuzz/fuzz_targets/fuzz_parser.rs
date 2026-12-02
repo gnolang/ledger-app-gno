@@ -42,11 +42,7 @@ fn outcome(r: &Result<Review, Error>) -> Outcome {
 /// message whose fields are the ones shown.
 fn assert_off_chain_proof(value: &serde_json::Value, review: &Review, signer: &str) {
     assert!(!review.blind && !review.runs_code);
-    for (key, fixed) in [
-        ("account_number", "0"),
-        ("sequence", "0"),
-        ("memo", ""),
-    ] {
+    for (key, fixed) in [("account_number", "0"), ("sequence", "0"), ("memo", "")] {
         assert_eq!(value[key].as_str(), Some(fixed), "{key} is not fixed");
     }
     assert_eq!(value["fee"]["gas"].as_str(), Some("0"));
@@ -65,8 +61,14 @@ fn assert_off_chain_proof(value: &serde_json::Value, review: &Review, signer: &s
     );
     // The origin and the purpose are ASCII without a backslash, so they are
     // shown as they are.
-    assert_eq!(proof["origin"].as_str(), Some(review.fields[1].value.as_str()));
-    assert_eq!(proof["purpose"].as_str(), Some(review.fields[2].value.as_str()));
+    assert_eq!(
+        proof["origin"].as_str(),
+        Some(review.fields[1].value.as_str())
+    );
+    assert_eq!(
+        proof["purpose"].as_str(),
+        Some(review.fields[2].value.as_str())
+    );
     assert_eq!(review.fields[4].value, signer);
     let text = proof["data"].as_str().expect("no text");
     assert!(
@@ -130,7 +132,10 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(review.fields[1].name, "Signer");
         assert_eq!(review.fields[1].value, signer);
         for msg in value["msgs"].as_array().expect("no messages") {
-            assert!(msg.get("@type").is_some(), "transaction message without @type");
+            assert!(
+                msg.get("@type").is_some(),
+                "transaction message without @type"
+            );
         }
     }
     let mut canonical = String::new();
