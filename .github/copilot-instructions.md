@@ -9,7 +9,7 @@ Generic Ledger rules are in `.github/instructions/` (a symlink into the `ledger-
 - `src/main.rs` — `Instruction` parsing (all APDU parameter validation lives in `Instruction::try_from`) and the `AppSW` status words.
 - `src/handlers/` — one handler per instruction, returning `Result<CommandResponse, AppSW>`.
 - `src/tx/` — the streaming sign-doc parser. It has **no SDK dependency** (hashing is injected through the `Hashes` trait) so `host-tests/` compiles the same files for the host. Keep it that way.
-  - `json.rs` lexes the strict JSON subset amino emits; `schema.rs` lists every accepted key in sorted order; `mod.rs` validates values, builds the review and computes package fingerprints; `source.rs` pulls imports and literal addresses out of package source; `encoding.rs` holds bech32, base64, decimals, amounts and dates.
+  - `json.rs` lexes the strict JSON subset amino emits; `schema.rs` lists every accepted key in sorted order; `mod.rs` validates values, builds the review and computes package fingerprints; `source.rs` pulls imports and literal addresses out of package source; `encoding.rs` holds bech32, base64, decimals, amounts and dates. `signdata.rs` holds the text, origin and purpose rules of a sign-data document (off-chain proof), which goes through `SIGN_TX` and is reviewed as a message.
 - `src/crypto.rs` — key derivation, `g1` addresses, DER to 64-byte low-S signatures.
 - `src/bip32.rs` — accepts only `m/44'/118'/a'/0/i`.
 - `src/app_ui/`, `src/settings.rs` — NBGL screens and the NVM "Packages" switch. The home screen and "Show address" call NBGL's C use cases directly; see `CLAUDE.md` for why.

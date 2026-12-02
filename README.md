@@ -9,6 +9,8 @@ Nano S+, Stax, Flex and Apex P.
 * Streams the amino sign doc, so payload size is not bounded by device RAM, and accepts only
   the exact bytes gno produces for the supported message types.
 * Clear-signs bank sends, realm calls, package approval and rejection, and session keys.
+* Signs off-chain proofs of address control (gno's sign-data, `gnokey sign-data`), showing the
+  requesting origin, the purpose and the whole text, as a message that can never be a transaction.
 * Package deployment (`m_addpkg`) and scripts (`m_run`) carry source code that cannot be shown on
   a device. They are off by default and, once enabled under Settings > Packages, are signed
   through Ledger's blind-signing flow with a package fingerprint to compare off-device. The

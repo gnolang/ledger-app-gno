@@ -19,8 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/vm.m_addpkg` and `/vm.m_run` behind the "Packages" setting (off by default), signed through
   the blind-signing flow with a package fingerprint, the file list, and the imports and literal
   addresses found in the executed source.
+- `/vm.m_run`'s `max_send` (gno v1.8.0), the cap on the coins a script may send out of the account,
+  is accepted and shown; a run without one shows that it cannot send coins.
 - Every review starts with the transaction's sequence, then the signing account's address.
 - Sessions allowed `vm/run` or `*` are warned about and need the "Packages" setting.
+- Off-chain proofs of address control: gno's sign-data document (`sign/MsgSignData`, the format
+  of `gnokey sign-data` and `verify-data`) is signed through `SIGN_TX` and reviewed as a message,
+  showing the origin, the purpose, the chain ID, the signing address and the whole text.
 
 ### Security
 
@@ -30,4 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review text is charged against its budget before it is stored, so hostile payloads are refused
   instead of exhausting the heap.
 - A signing session closes on any malformed or unrelated command.
+- A sign-data document is signed only in gno's exact form: fixed zero account number, sequence, gas
+  and fee, a canonical origin, a name for purpose, and text without control characters. It is
+  never accepted alongside a transaction message.
 - Signatures from the SDK are parsed as strict DER before conversion.

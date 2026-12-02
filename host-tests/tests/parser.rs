@@ -53,7 +53,7 @@ fn parse(address: &str, doc: &str) -> Result<Review, Error> {
 }
 
 /// The review without its leading Sequence and Signer fields, which every
-/// review starts with (see `every_review_starts_with_sequence_and_signer`).
+/// review starts with (see `every_transaction_review_starts_with_sequence_and_signer`).
 fn fields(r: &Review) -> Vec<(String, String)> {
     assert_eq!(r.fields[0].name, "Sequence");
     assert_eq!(r.fields[1].name, "Signer");
@@ -102,11 +102,17 @@ fn derived_address_matches_gno() {
 fn every_vector_parses_at_every_chunk_size() {
     let v = vectors();
     for (name, doc) in &v.cases {
-        let whole = fields(&parse(&v.address, doc).unwrap_or_else(|e| panic!("{name}: {e:?}")));
+        let all = |r: &Review| -> Vec<(String, String)> {
+            r.fields
+                .iter()
+                .map(|f| (f.name.to_string(), f.value.clone()))
+                .collect()
+        };
+        let whole = all(&parse(&v.address, doc).unwrap_or_else(|e| panic!("{name}: {e:?}")));
         for chunk in [1, 2, 3, 7, 64, 255] {
             let r = parse_chunked(&v.address, doc.as_bytes(), chunk)
                 .unwrap_or_else(|e| panic!("{name} chunk {chunk}: {e:?}"));
-            assert_eq!(fields(&r), whole, "{name} chunk {chunk}");
+            assert_eq!(all(&r), whole, "{name} chunk {chunk}");
         }
     }
 }
@@ -299,9 +305,67 @@ fn package_messages_are_blind_with_fingerprint() {
         f[1],
         (
             "Warning".into(),
-            "Script can do anything your account can".into()
+            "Script acts as your account. Only coin sends are capped".into()
         )
     );
+}
+
+/// The fields of a run's review from `Send` up to the transaction's own.
+fn run_amounts(address: &str, doc: &str) -> Vec<(String, String)> {
+    let f = fields(&parse(address, doc).unwrap());
+    let start = f.iter().position(|(n, _)| n == "Send").unwrap();
+    let end = f.iter().position(|(n, _)| n == "Fee").unwrap();
+    f[start..end].to_vec()
+}
+
+#[test]
+fn run_shows_what_the_script_may_send() {
+    let v = vectors();
+    // amino leaves an empty cap out, and the chain then refuses every send.
+    let uncapped = case(&v, "run");
+    assert!(!uncapped.contains("max_send"));
+    assert_eq!(
+        run_amounts(&v.address, &uncapped),
+        pairs(&[
+            ("Send", "None"),
+            ("Max send", "None (cannot send coins)"),
+            ("Max deposit", "Chain default"),
+        ])
+    );
+    assert_eq!(
+        run_amounts(&v.address, &case(&v, "run_max_send")),
+        pairs(&[
+            ("Send", "None"),
+            ("Max send", "0.25 GNOT"),
+            ("Max deposit", "Chain default"),
+        ])
+    );
+    let cap = r#""max_send":"250000ugnot""#;
+    let with_cap = |to: &str| case(&v, "run_max_send").replacen(cap, to, 1);
+    assert_eq!(
+        run_amounts(&v.address, &with_cap(r#""max_send":"5foo,250000ugnot""#))[1],
+        ("Max send".to_string(), "5 foo, 0.25 GNOT".to_string())
+    );
+    for (to, err) in [
+        // Present but empty is not what amino writes.
+        (r#""max_send":"""#, Error::InvalidCoins),
+        (r#""max_send":"0ugnot""#, Error::InvalidCoins),
+        (r#""max_send":"1ugnot,1foo""#, Error::InvalidCoins),
+        (r#""max_send":["250000ugnot"]"#, Error::UnexpectedType),
+    ] {
+        assert_eq!(parse(&v.address, &with_cap(to)).err(), Some(err), "{to}");
+    }
+    // The cap belongs to scripts: no other message has one.
+    let call = case(&v, "call").replacen(
+        r#""max_deposit":"","#,
+        r#""max_deposit":"","max_send":"1ugnot","#,
+        1,
+    );
+    assert_eq!(parse(&v.address, &call).err(), Some(Error::UnknownKey));
+    let addpkg =
+        case(&v, "addpkg").replacen(r#","package":{"#, r#","max_send":"1ugnot","package":{"#, 1);
+    assert_ne!(addpkg, case(&v, "addpkg"));
+    assert_eq!(parse(&v.address, &addpkg).err(), Some(Error::UnknownKey));
 }
 
 /// The package fields of a single-message review, between the type and `Send`.
@@ -719,18 +783,25 @@ fn review_near_memory_limit_fits() {
 }
 
 #[test]
-fn every_review_starts_with_sequence_and_signer() {
+fn every_transaction_review_starts_with_sequence_and_signer() {
     let v = vectors();
+    let mut transactions = 0;
     for (name, doc) in &v.cases {
         // `sequence` is the sign doc's last key.
         let (_, tail) = doc.rsplit_once("\"sequence\":\"").unwrap();
         let sequence = tail.strip_suffix("\"}").unwrap();
         let r = parse(&v.address, doc).unwrap();
+        // An off-chain proof has no sequence; tests/signdata.rs covers it.
+        if r.off_chain {
+            continue;
+        }
+        transactions += 1;
         assert_eq!(r.fields[0].name, "Sequence", "{name}");
         assert_eq!(r.fields[0].value, sequence, "{name}");
         assert_eq!(r.fields[1].name, "Signer", "{name}");
         assert_eq!(r.fields[1].value, v.address, "{name}");
     }
+    assert!(transactions >= 18, "{transactions}");
 }
 
 fn memo_doc(v: &Vectors, memo_json: &str) -> String {
