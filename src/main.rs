@@ -155,7 +155,12 @@ fn show_status_and_home_if_needed(
             (true, StatusType::Address)
         }
         (Instruction::SignTx { .. }, AppSW::Deny | AppSW::Ok) if tx_ctx.finished() => {
-            (true, StatusType::Transaction)
+            let status_type = if tx_ctx.off_chain() {
+                StatusType::Message
+            } else {
+                StatusType::Transaction
+            };
+            (true, status_type)
         }
         (Instruction::SignTx { .. }, AppSW::PackageTxDisabled) => {
             show_home();

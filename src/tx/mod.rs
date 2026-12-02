@@ -7,6 +7,7 @@
 pub mod encoding;
 pub mod json;
 mod schema;
+pub mod signdata;
 pub mod source;
 
 use alloc::borrow::Cow;
@@ -84,6 +85,9 @@ pub struct Review {
     /// account: package messages, and sessions allowed `vm/run` or `*`. Such
     /// payloads need the Packages setting.
     pub runs_code: bool,
+    /// True for a sign-data document: a proof that the signer controls the
+    /// address, which is no transaction and never reaches a chain.
+    pub off_chain: bool,
 }
 
 impl Review {
@@ -92,6 +96,7 @@ impl Review {
             fields: Vec::new(),
             blind: false,
             runs_code: false,
+            off_chain: false,
         }
     }
 }
@@ -136,6 +141,7 @@ struct MessageState {
     kind: Option<MessageKind>,
     start: usize,
     arg_index: u16,
+    seen_max_send: bool,
     seen_spend_limit: bool,
     seen_spend_period: bool,
 }
@@ -173,6 +179,8 @@ pub struct Parser<H: Hashes> {
     messages: usize,
     message: MessageState,
     chain_id: String,
+    /// Whether `account_number` is zero, as a sign-data document needs.
+    account_zero: bool,
     fee: String,
     fee_amount: u64,
     gas: String,
@@ -197,6 +205,7 @@ impl<H: Hashes> Parser<H> {
             messages: 0,
             message: MessageState::default(),
             chain_id: String::new(),
+            account_zero: false,
             fee: String::new(),
             fee_amount: 0,
             gas: String::new(),
@@ -220,6 +229,30 @@ impl<H: Hashes> Parser<H> {
         if self.messages == 0 {
             return Err(Error::MissingKey);
         }
+        if self.review.off_chain {
+            self.finish_sign_data()?;
+        } else {
+            self.finish_transaction()?;
+        }
+        Ok(core::mem::replace(&mut self.review, Review::empty()))
+    }
+
+    /// Completes a sign-data review: after the origin and the purpose come the
+    /// chain and the signing account, which the host picks through the
+    /// derivation path, then the text, last because it is the longest. The
+    /// document's other fields are fixed, so they are not shown.
+    fn finish_sign_data(&mut self) -> Result<(), Error> {
+        let text = self.review.fields.pop().ok_or(Error::Syntax)?;
+        let chain_id = core::mem::take(&mut self.chain_id);
+        self.push_charged(Cow::Borrowed("Chain ID"), chain_id, 0)?;
+        let mut signer = String::new();
+        encoding::push_display(&mut signer, &self.signer);
+        self.push("Signer", signer, 0)?;
+        self.review.fields.push(text);
+        Ok(())
+    }
+
+    fn finish_transaction(&mut self) -> Result<(), Error> {
         if self.messages > 1 {
             let mut n = 0;
             let mut grown = 0;
@@ -257,7 +290,7 @@ impl<H: Hashes> Parser<H> {
         self.push_charged(Cow::Borrowed("Gas limit"), gas, 0)?;
         let chain_id = core::mem::take(&mut self.chain_id);
         self.push_charged(Cow::Borrowed("Chain ID"), chain_id, 0)?;
-        Ok(core::mem::replace(&mut self.review, Review::empty()))
+        Ok(())
     }
 
     fn push(&mut self, name: &'static str, value: String, rank: u16) -> Result<(), Error> {
@@ -368,11 +401,14 @@ impl<H: Hashes> Parser<H> {
                 }
                 self.chain_id = self.defer_display("Chain ID", &v)?;
             }
+            Leaf::SignDataType => return self.end_sign_data_type(&v),
             Leaf::AccountNumber => {
-                encoding::parse_u64(&v)?;
+                self.account_zero = encoding::parse_u64(&v)? == 0;
             }
             Leaf::Sequence => {
-                encoding::parse_u64(&v)?;
+                if encoding::parse_u64(&v)? != 0 && self.review.off_chain {
+                    return Err(Error::InvalidValue);
+                }
                 self.sequence = self.defer_display("Sequence", &v)?;
             }
             Leaf::Memo => {
@@ -429,6 +465,12 @@ impl<H: Hashes> Parser<H> {
                 };
                 self.push("Max deposit", s, rank::MAX_DEPOSIT)?;
             }
+            Leaf::MaxSend => {
+                self.message.seen_max_send = true;
+                // amino omits an empty cap, so a present one holds coins.
+                let s = encoding::format_coins(&v)?.ok_or(Error::InvalidCoins)?;
+                self.push("Max send", s, rank::MAX_SEND)?;
+            }
             Leaf::SpendLimit => {
                 self.message.seen_spend_limit = true;
                 let s = encoding::format_coins(&v)?.ok_or(Error::InvalidCoins)?;
@@ -448,6 +490,18 @@ impl<H: Hashes> Parser<H> {
                 )?;
             }
             Leaf::Text(label, r) => self.push_display(label, &v, r)?,
+            Leaf::Origin => {
+                signdata::check_origin(&v)?;
+                self.push_display("Origin", &v, rank::ORIGIN)?;
+            }
+            Leaf::Purpose => {
+                signdata::check_purpose(&v)?;
+                self.push_display("Purpose", &v, rank::PURPOSE)?;
+            }
+            Leaf::SignDataText => {
+                signdata::check_data(&v)?;
+                self.push_sign_data_text(&v)?;
+            }
             Leaf::Arg => {
                 self.message.arg_index += 1;
                 let n = self.message.arg_index;
@@ -604,6 +658,68 @@ impl<H: Hashes> Parser<H> {
         Ok(())
     }
 
+    /// Shows the text of a sign-data document with its line feeds as `\n`.
+    /// They are the only control characters it may hold, and a backslash is
+    /// shown doubled, so no other text displays the same.
+    fn push_sign_data_text(&mut self, text: &[u8]) -> Result<(), Error> {
+        const LABEL: &str = "Message";
+        const LINE_FEED: &str = "\\n";
+        let lines = text.split(|&c| c == b'\n');
+        let len: usize = lines
+            .clone()
+            .map(|line| encoding::display_len(line) + LINE_FEED.len())
+            .sum::<usize>()
+            - LINE_FEED.len();
+        self.charge(field_cost(LABEL, len))?;
+        let mut s = String::new();
+        for (i, line) in lines.enumerate() {
+            if i > 0 {
+                s.push_str(LINE_FEED);
+            }
+            encoding::push_display(&mut s, line);
+        }
+        self.push_charged(Cow::Borrowed(LABEL), s, schema::rank::SIGN_DATA_TEXT)
+    }
+
+    /// Opens the message of a sign-data document. Everything else in such a
+    /// document is fixed: zero account number, sequence and gas, no fee, no
+    /// memo and no other message.
+    fn end_sign_data_type(&mut self, tag: &[u8]) -> Result<(), Error> {
+        if tag != signdata::MSG_TYPE.as_bytes() {
+            return Err(Error::UnknownMessage);
+        }
+        let fixed = self.messages == 0
+            && self.account_zero
+            && self.fee.is_empty()
+            && self.gas == "0"
+            && self.memo.is_empty();
+        if !fixed {
+            return Err(Error::InvalidValue);
+        }
+        let Some(Frame::Object {
+            entries,
+            next,
+            typed,
+            ..
+        }) = self.top()
+        else {
+            return Err(Error::Syntax);
+        };
+        typed.take().ok_or(Error::Syntax)?;
+        *entries = schema::SIGN_DATA_MESSAGE;
+        *next = 0;
+        self.messages = 1;
+        self.review.off_chain = true;
+        self.message = MessageState {
+            kind: Some(MessageKind::SignData),
+            start: self.review.fields.len(),
+            ..Default::default()
+        };
+        self.push("Type", String::from("Off-chain proof"), schema::rank::TYPE)?;
+        self.value.clear();
+        Ok(())
+    }
+
     fn end_type_tag(&mut self, tag: &[u8]) -> Result<(), Error> {
         let Some(Frame::Object {
             entries,
@@ -624,6 +740,10 @@ impl<H: Hashes> Parser<H> {
         let is_message = *scope == Scope::Message;
 
         if is_message {
+            // A sign-data document holds its one message and nothing else.
+            if self.review.off_chain {
+                return Err(Error::InvalidValue);
+            }
             let info = info.ok_or(Error::Syntax)?;
             self.messages += 1;
             if self.messages > MAX_MESSAGES {
@@ -640,7 +760,7 @@ impl<H: Hashes> Parser<H> {
             if info.kind == MessageKind::Run {
                 self.push(
                     "Warning",
-                    String::from("Script can do anything your account can"),
+                    String::from("Script acts as your account. Only coin sends are capped"),
                     schema::rank::WARNING,
                 )?;
             }
@@ -652,6 +772,13 @@ impl<H: Hashes> Parser<H> {
     fn end_message(&mut self) -> Result<(), Error> {
         use schema::rank;
         // Absent omitempty fields still change what the message means.
+        if self.message.kind == Some(MessageKind::Run) && !self.message.seen_max_send {
+            self.push(
+                "Max send",
+                String::from("None (cannot send coins)"),
+                rank::MAX_SEND,
+            )?;
+        }
         if self.message.kind == Some(MessageKind::CreateSession) {
             if !self.message.seen_spend_limit {
                 self.push(
@@ -760,7 +887,7 @@ impl<H: Hashes> Sink for Parser<H> {
     fn begin_object(&mut self) -> Result<(), Error> {
         let (entries, typed) = match self.take_expected()? {
             Node::Obj(entries) => (entries, None),
-            Node::Typed(kind) => (schema::TYPE_ONLY, Some(kind)),
+            Node::Typed(kind) => (schema::tag_entries(kind), Some(kind)),
             _ => return Err(Error::UnexpectedType),
         };
         let scope = match (entries, typed) {
@@ -860,7 +987,8 @@ impl<H: Hashes> Sink for Parser<H> {
         *next += found + 1;
         // A typed object's first key is its type tag, so nothing else may
         // precede the schema it selects.
-        if typed.is_some() && key != b"@type" {
+        let is_tag = matches!(node, Node::Str(Leaf::TypeTag | Leaf::SignDataType));
+        if typed.is_some() && !is_tag {
             return Err(Error::MissingKey);
         }
         self.expect = Some(node);

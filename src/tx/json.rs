@@ -12,8 +12,8 @@
 //! - escapes only `\" \\ \b \t \n \f \r`, `\u00XX` (lowercase hex) for the
 //!   other control characters, `\u0026 \u003c \u003e` for `& < >`, and
 //!   `\u2028 \u2029`;
-//! - everything else raw, as valid UTF-8 (Go replaces invalid bytes with a raw
-//!   U+FFFD, so they never appear).
+//! - everything else raw, as valid UTF-8 (gno refuses to build a payload
+//!   over invalid bytes, so they never appear).
 
 use super::Error;
 

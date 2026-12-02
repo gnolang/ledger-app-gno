@@ -36,6 +36,7 @@ Ledger hardware-wallet application for gno.land, named "Gno.land" on the device,
   - `schema.rs` — every accepted key, in amino's sorted order, with its review label and rank.
   - `mod.rs` — `Parser`: walks the schema, validates values, collects review fields, computes package fingerprints.
   - `encoding.rs` — bech32, base64, canonical decimals, GNOT amounts, UTC dates, escaping for display.
+  - `signdata.rs` — the text, origin and purpose rules of a sign-data document (off-chain proof), as gno's `std.SignDataPayload` enforces them.
   - `source.rs` — single-pass Go tokenizer that pulls import paths and literal `g1` addresses out of package source for the review.
 - `src/crypto.rs` — key derivation, `g1` addresses, and the conversion from SDK DER signatures to tm2's 64-byte low-S form.
 - `src/bip32.rs` — accepts only `m/44'/118'/a'/0/i`, in a fixed array; `address` builds the path "Show address" shows from a typed account and index.
@@ -43,7 +44,7 @@ Ledger hardware-wallet application for gno.land, named "Gno.land" on the device,
 
 ### Signing flow
 
-`SIGN_TX` opens a session with the path chunk. Each following chunk goes to a running SHA-256 and to `Parser::feed`, so the payload is never buffered. The last chunk triggers `Parser::finish`, the package-setting gate, the review and the signature. Any error drops the session (`TxContext.session` is taken, not borrowed), so a half-fed parser can never be resumed.
+`SIGN_TX` signs a transaction's sign doc or a sign-data document (an off-chain proof of address control); the parser tells them apart by the message (`"@type"` or `"type":"sign/MsgSignData"`) and sets `Review::off_chain`, which makes the review and its status page a message's. It opens a session with the path chunk. Each following chunk goes to a running SHA-256 and to `Parser::feed`, so the payload is never buffered. The last chunk triggers `Parser::finish`, the package-setting gate, the review and the signature. Any error drops the session (`TxContext.session` is taken, not borrowed), so a half-fed parser can never be resumed.
 
 To support a new message type, add its schema to `src/tx/schema.rs`, a case in `tools/vectors/main.go`, and expectations in `host-tests/tests/parser.rs` and `tests/standalone/test_sign_cmd.py`.
 

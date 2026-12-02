@@ -43,8 +43,10 @@ impl TryFrom<&[u8]> for Bip32Path {
             return Err(AppSW::WrongApduLength);
         }
         let mut path = [0u32; PATH_LEN];
-        for (p, chunk) in path.iter_mut().zip(data[1..].chunks_exact(4)) {
-            *p = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        // The length check above leaves no remainder.
+        let (components, _) = data[1..].as_chunks::<4>();
+        for (p, component) in path.iter_mut().zip(components) {
+            *p = u32::from_be_bytes(*component);
         }
         let [purpose, coin, account, change, index] = path;
         if purpose != PURPOSE

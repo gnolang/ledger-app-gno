@@ -17,6 +17,7 @@ jobs:
       contents: write
       actions: write
       pull-requests: write
+      packages: read  # Needed to pull the app-builder image
 
   host-tests:
     name: Host-side parser tests
@@ -31,6 +32,7 @@ jobs:
       contents: write
       actions: write
       pull-requests: write
+      packages: read  # Needed to pull the app-builder image
     with:
       app_ref_name: ${{ github.ref_name }}
       builder: 'ledger-app-builder'
@@ -46,6 +48,7 @@ jobs:
       attestations: write
       # Checked statically for the nested reusable_build.yml call, even though it is skipped here.
       pull-requests: write
+      packages: read
     with:
       # Package the exact binaries published by github-release rather than rebuilding them.
       binaries_artifact: app_binaries

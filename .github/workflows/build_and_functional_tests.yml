@@ -9,10 +9,12 @@ name: Build and run functional tests using ragger through reusable workflow
 # While the test part of this workflow is optional, having functional testing on your application is mandatory and this workflow and
 # tooling environment is meant to be easy to use and adapt after forking your application
 
+# Must cover every permission the reusable build and Ragger workflows declare.
 permissions:
-  contents: write
-  actions: write
-  pull-requests: write
+  contents: write       # Needed to open a PR with new snapshots
+  actions: write        # Needed for upload-artifact
+  pull-requests: write  # Needed to post PR comments
+  packages: read        # Needed to pull the app-builder image
 
 on:
   workflow_call:

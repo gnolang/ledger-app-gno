@@ -34,7 +34,7 @@ CLEAR_SIGNED = [
     "revoke_session",
     "revoke_all_sessions",
 ]
-PACKAGE_TXS = ["addpkg", "run", "addpkg_highlights"]
+PACKAGE_TXS = ["addpkg", "run", "run_max_send", "addpkg_highlights"]
 
 
 def assert_signed(name: str, signature: bytes) -> None:

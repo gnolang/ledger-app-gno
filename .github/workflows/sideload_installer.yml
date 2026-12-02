@@ -75,6 +75,7 @@ jobs:
       contents: read
       actions: write
       pull-requests: write
+      packages: read  # Needed to pull the app-builder image
     uses: LedgerHQ/ledger-app-workflows/.github/workflows/reusable_build.yml@v1
     with:
       app_branch_name: ${{ needs.context.outputs.build_sha }}
@@ -90,7 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -114,7 +115,7 @@ jobs:
             $([ "${OFFICIAL}" = "true" ] && echo --official)
 
       - name: Upload bundle
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.BUNDLE_ARTIFACT }}
           path: bundle
@@ -136,7 +137,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -165,7 +166,7 @@ jobs:
         run: ./dist/${INSTALLER_NAME}-${{ matrix.suffix }} --list
 
       - name: Upload installer
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: sideload_installer-${{ matrix.suffix }}
           path: dist/*
@@ -200,7 +201,7 @@ jobs:
         run: sha256sum * > SHA256SUMS && cat SHA256SUMS
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: 'installers/*'
 

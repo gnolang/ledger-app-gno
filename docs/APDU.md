@@ -44,8 +44,14 @@ rejects it.
 
 ### SIGN_TX
 
-The host sends the signature payload, the bytes `std.GetSignaturePayload`
-returns in gno, after a path chunk:
+The host sends the signature payload after a path chunk. The payload is one of:
+
+- a transaction's sign bytes, as `std.GetSignaturePayload` returns them in gno;
+- a sign-data document, the off-chain proof that the signer controls an
+  address, as `std.SignDataPayload` returns it (see below).
+
+The device tells them apart by the payload itself, so both use the same chunks:
+
 
 1. `P1 = 0x00, P2 = 0x80`: the derivation path. Opens a session and discards
    any earlier one. `P2 = 0x00` is refused, since a payload must follow.
@@ -65,6 +71,27 @@ address, since the host chooses the derivation path.
 
 Response: `signature (64)`, which is `R (32) | S (32)` with S in the lower half
 of the group order, over `SHA-256(payload)`. This is the form tm2 verifies.
+
+#### Sign-data documents
+
+A sign-data document is a sign doc whose single message is written
+`{"type":"sign/MsgSignData","value":{...}}`, where a transaction's messages are
+written `{"@type":...}`:
+
+```json
+{"account_number":"0","chain_id":"<chain id>","fee":{"amount":[],"gas":"0"},"memo":"","msgs":[{"type":"sign/MsgSignData","value":{"data":"<text>","origin":"<origin>","purpose":"<purpose>","signer":"<address>"}}],"sequence":"0"}
+```
+
+Only `chain_id` and the four fields of `value` vary. The device refuses any
+other account number, sequence, gas, fee or memo, a second message of either
+kind, and a `data`, `origin` or `purpose` that gno's `std.SignDataPayload`
+would refuse, all with `TX_PARSING_FAIL`. `signer` must be the address at the
+path (`TX_WRONG_SIGNER`), and `data` is at most 512 bytes (`TX_TOO_LARGE`).
+`docs/GNO.instructions.md` gives the rules for each field.
+
+The review is of a message, not of a transaction: type, origin, purpose, chain
+ID, signing address and the whole text. The response is the same 64-byte
+signature, which the host wraps into the proof (`std.NewSignDataProof`).
 
 ## Package fingerprint
 
@@ -108,13 +135,13 @@ replace comparing the fingerprint. `docs/GNO.instructions.md` defines them.
 | `0x6E03` | WRONG_APDU_LENGTH | Malformed data length |
 | `0x6901` | COMMAND_NOT_ACCEPTED | The device is still busy with the previous command, e.g. showing the status page after an address or transaction review. Sent by the SDK: the APDU was not processed and can be resent |
 | `0xB002` | ADDR_DISPLAY_FAIL | The address could not be displayed |
-| `0xB005` | TX_PARSING_FAIL | The payload is not an accepted gno sign doc |
+| `0xB005` | TX_PARSING_FAIL | The payload is not an accepted gno sign doc or sign-data document |
 | `0xB008` | TX_SIGN_FAIL | Signing failed |
 | `0xB009` | KEY_DERIVE_FAIL | Key derivation failed |
 | `0xB00A` | VERSION_PARSING_FAIL | The app version could not be encoded |
 | `0xB00B` | INVALID_PATH | The path is outside `m/44'/118'/a'/0/i` |
 | `0xB00C` | TX_NO_SESSION | A payload chunk arrived without an open session |
-| `0xB00D` | TX_WRONG_SIGNER | A message is signed by an address other than the device's |
+| `0xB00D` | TX_WRONG_SIGNER | A message, or a sign-data document, is signed by an address other than the device's |
 | `0xB00E` | TX_TOO_LARGE | A displayed value or the review exceeds device limits |
 | `0xB00F` | PACKAGE_TX_DISABLED | The Packages setting is off and the payload can run code: `m_addpkg`, `m_run`, or a session allowed `vm/run` or `*` |
 
