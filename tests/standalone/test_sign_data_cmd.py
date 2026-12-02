@@ -53,6 +53,17 @@ def test_sign_data(backend, scenario_navigator, name):
     assert signature == reference_signature(VECTORS, name)
 
 
+def test_sign_data_spaces(backend, scenario_navigator):
+    """A text of spaces alone is shown as `\\x20` for each, so that one space
+    and two are told apart; so are the spaces that end a line."""
+    payload = proof_with_text("  \\nto you ")
+    client = GnoCommandSender(backend)
+    with client.sign_tx(PATH, payload):
+        scenario_navigator.review_approve(test_name="test_sign_data_spaces")
+    signature = unpack_sign_tx_response(client.get_async_response().data)
+    assert check_signature_validity(PUBKEY, signature, payload)
+
+
 def test_sign_data_rejected(backend, scenario_navigator):
     client = GnoCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:

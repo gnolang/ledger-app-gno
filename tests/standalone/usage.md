@@ -30,13 +30,16 @@ docker run --rm -v "$(pwd -P):/app" ghcr.io/ledgerhq/ledger-app-builder/ledger-a
 
 Ragger looks for a `.git` directory to find the repository's root. In a git worktree `.git` is
 a file that points outside the mounted tree, so mount the worktree's entries one by one without
-it and create an empty `/app/.git` in the container. Build the same way, so that the binary
+it and create an empty `/app/.git` in the container. `target` is created first, so that it is
+mounted too and the build outlives its container. Build and test in one run, so that the binary
 tested is the worktree's:
 
 ```
-mounts=(); for entry in $(ls -A | grep -v '^\.git$'); do mounts+=(-v "$(pwd -P)/$entry:/app/$entry"); done
+mkdir -p target
+mounts=(); for entry in * .[!.]*; do [ "$entry" = .git ] || mounts+=(-v "$(pwd -P)/$entry:/app/$entry"); done
 docker run --rm "${mounts[@]}" ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest \
-  bash -c "mkdir -p /app/.git && cd /app && source /opt/venv/bin/activate \
+  bash -c "mkdir -p /app/.git && cd /app && cargo ledger build nanosplus \
+           && source /opt/venv/bin/activate \
            && pip install -r tests/standalone/requirements.txt \
            && pytest tests/standalone/ --tb=short -v --device nanosp"
 ```
@@ -45,7 +48,8 @@ docker run --rm "${mounts[@]}" ghcr.io/ledgerhq/ledger-app-builder/ledger-app-de
 
 The suite is written for Speculos. It compares screens, drives buttons and touches through the
 emulator, and expects the keys of the Speculos seed, which the vectors are signed with. On a real
-device, with another seed, the signing and key tests fail, and the reviews wait for a person.
+device, with another seed, the tests that compare a key, an address, a signature or a screen
+fail, and the reviews wait for a person.
 
 The `packages_enabled` fixture toggles the Packages setting before a test and again after it. It
 expects the setting off and the home screen showing when the test starts, as on a fresh Speculos,

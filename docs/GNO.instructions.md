@@ -31,7 +31,10 @@ regenerating the vectors and updating this file together.
   address.
 - "Show address" on the home screen lets the user check an address without a host: they type an
   account, then an index, on two keypads, and the device shows the address and path for
-  `m/44'/118'/account'/0/index`. Back on the index keypad returns to the account keypad. Each
+  `m/44'/118'/account'/0/index`. Back on the index keypad returns to the account keypad, and
+  back on the account keypad to the home screen. An entry that is not 1 to 7 digits ends on
+  "Invalid account" or "Invalid address index", and a failed derivation on "Could not derive
+  the address"; each returns home without showing an address. None is a host status. Each
   keypad takes 1 to 7 digits (up to 9,999,999), because Nano's NBGL keypad keeps the entry in
   8 bytes and displays it as a C string. Larger numbers remain reachable over `GET_PUBLIC_KEY`.
   While the flow is on screen the app answers every command it is given `0x6901`, so no host
@@ -161,9 +164,9 @@ still be refused by the chain for those reasons.
   and records the cap for the later approval: the value given, or the `DefaultDeposit` of the
   time of submission when it is empty.
 - `max_send` (`m_run` only) caps the coins the script may send out of the caller's account over
-  the whole run. Absent, the chain refuses every such send in a live transaction (gno lifts the
-  cap only when replaying history from before the field existed), shown as "None (cannot send
-  coins)". Present, it is a valid, non-empty coin set, shown in full.
+  the whole run. Absent, the chain refuses every such send in a live transaction, shown as "None
+  (cannot send coins)". gno lifts the cap in one case only: a run without `max_send` replayed
+  from a past chain's history, at a block height above zero. Present, it is a valid, non-empty coin set, shown in full.
 - `m_enable_pkg` and `m_reject_pkg`: `pkg_path` is not empty.
 - `m_enable_pkg` alone has `pkg_hash` and `pkg_height`; in an `m_reject_pkg` they are unknown
   keys. `pkg_hash` is exactly 64 lowercase hex characters and is shown in full: it is the
@@ -223,7 +226,7 @@ works like this:
      bytes.
    - `path`, for `m_addpkg`, is at most 256 bytes and is a realm path (`domain.tld/r/...`, as
      `m_call` describes it) or a pure package path, the same with `p` for `r`. It does not end in
-     `_test` or `_filetest`. The package's name is the last element of the path, or the one
+     `_test` or `_filetest`, and its last element is not `filetests`. The package's name is the last element of the path, or the one
      before it when the last is a version (`v0`, `v1`, `v2`...); a path that ends in two versions
      is refused. For `m_run` the path is empty or exactly `gno.land/e/<caller>/run`. The chain
      replaces both with `<its own domain>/e/<caller>/run`, so both are shown as
@@ -231,8 +234,13 @@ works like this:
    - `files` holds at least one file. Each name is at most 256 bytes and matches gno's
      `reFileName`: a stem all in lowercase or all in uppercase (with digits, `_` and `-`), then
      one or more extensions of lowercase letters, digits and `_`. It ends in `.gno`, `.toml` or
-     `.md`, or is, whatever its case, one of `license`, `licence`, `license.txt`, `licence.txt`
-     and `gno.mod`. Names are in strictly ascending byte order, and no two differ by case alone.
+     `.md`, or is one of `LICENSE`, `license`, `LICENCE` and `licence`, or one of `license.txt`,
+     `licence.txt` and `gno.mod` with its stem all in lowercase or all in uppercase
+     (`LICENSE.txt`, never `LICENSE.TXT` or `License.txt`). An `m_addpkg` has a file named exactly
+     `gnomod.toml` and none named `gno.mod`, which gno has deprecated and refuses in a
+     deployment. The module file is at most 4096 bytes: `gnomod.toml`, or in an `m_run` without
+     one, `gno.mod`. A larger one returns `TX_PARSING_FAIL` when its name closes, or for
+     `gno.mod` when the package closes. Names are in strictly ascending byte order, and no two differ by case alone.
      To check the latter in bounded memory the device remembers at most 16 names that hold an
      uppercase letter, and refuses a package with more.
    - At least one file is one the chain executes: a `.gno` file other than `*_test.gno` and
@@ -240,8 +248,9 @@ works like this:
    - An `m_addpkg` for a pure package has an empty `send`: such a package could never spend the
      coins, and gno refuses them.
    - `type`, when present, is `{"@type":"/gno.MemPackageType","value":...}` with the value
-     `MPUserAll` or `MPUserProd`. The chain ignores it and sets its own. `info` is refused, as
-     gno refuses it.
+     `MPUserAll` or `MPUserProd`. This is the device's rule, narrower than gno's: gno accepts any
+     value of that type, then ignores it and sets its own. The two are what gno's own tools
+     send. `info` is refused, as gno refuses it.
 3. **Package fingerprint.** While streaming, the device computes
    `SHA-256(for each file: u32be(len(name)) | name | SHA-256(body))` over the decoded files.
    Each body is hashed on its own because amino sorts `body` before `name`. This is **not** gno's
@@ -278,7 +287,9 @@ works like this:
    that is already imported. The fingerprint stays the authoritative check, and the docs and
    the review must never present highlights as a substitute for it.
 6. **What signing authorizes.** Both messages make the chain run code with this account as its
-   origin. `m_run` executes at once as the caller. `m_addpkg` runs the package's `init()` with
+   origin. What follows describes a transaction delivered to a running chain; genesis and the
+   replay of a past chain's history have branches of their own. `m_run` executes at once as the
+   caller. `m_addpkg` runs the package's `init()` with
    the creator as origin caller: at once on a chain that deploys on submission, and on a chain
    that parks submissions for approval, later, when an approver signs `m_enable_pkg` for it.
    Signing `m_enable_pkg` therefore runs the creator's `init()`, as the creator, and the
@@ -352,8 +363,11 @@ message:
     default of its scheme: 80 for `http` and `ws`, 443 for `https` and `wss`. Other schemes have
     no default here.
 
-  For a web page this is what a browser gives as `location.origin`, port 0 excepted, which a
-  browser writes and this grammar refuses. For schemes other than the four above it is gno's
+  For a web page this is what a browser gives as `location.origin`, where that fits this
+  grammar. A browser also writes origins it refuses: `https://example.org:0`, with port 0, and
+  `https://example.org.`, with the root's trailing dot. A wallet that forwards a browser's
+  origin gets `TX_PARSING_FAIL` for those, and for a host name with an underscore. It checks
+  the origin against this grammar first. For schemes other than the four above it is gno's
   grammar, not a browser's, and a default port is not known to it: `ftp://example.org` and
   `ftp://example.org:21` are both accepted, as is `com.example.game://callback`. Anything else is refused, not rewritten: `https://gno.land/`, `https://Gno.land` and
   `https://gno.land:443` are all invalid.
@@ -364,22 +378,31 @@ message:
   shows is the host's claim. What the user approves is a proof for that origin, purpose and
   chain.
 - **What a verifier must do.** A valid signature only says that some key signed this document.
-  A service calls gno's `std.VerifySignDataProof`, or does all of what it does: rebuild the
-  document from its fields and compare the bytes, refuse a duplicate key, check the signature
-  under the proof's public key, and check that this key's address is the document's `signer`. A
+  A service calls gno's `std.VerifySignDataProof`, or does all of what it does. The proof's
+  `signed` document may arrive in any JSON rendering (key order, spacing, escapes), so the
+  verifier sorts its keys and compacts it, rebuilds the canonical bytes from the five values it
+  holds, and requires the two to be equal. It refuses a key repeated in any object of the
+  proof, its envelope included, counting keys that differ only by case as the same, as Go's
+  JSON reader does. It checks the signature over the canonical bytes under the proof's public
+  key, and checks that this key's address is the document's `signer`. A
   service that compares the `signer` text alone accepts a proof signed by any key. It then
   checks what the function returns: that the chain ID, origin and purpose are its own, that the
   signer is the address it expects, and that the text is a challenge it issued, has not expired
-  and has not been used. A service that checks the signature alone accepts proofs made for
+  and has not been used. The challenge is fresh and unpredictable, and the service marks it
+  used in one atomic step keyed by the challenge, never by the proof's bytes, which have many
+  renderings. A service that checks the signature alone accepts proofs made for
   another service. The device's own check of `signer` protects the proofs this device signs;
   a service receives proofs from any signer.
 
 The review is a message review ("Review message", "Sign message", then "Message signed"), never a
 transaction review. It shows, in order: "Type" ("Off-chain proof"), "Origin",
 "Purpose", "Chain ID", "Signer" and "Message", the text. There is no sequence, fee, gas or memo to
-show, because they are fixed. The text comes last because it is the longest. Its line feeds are
+show, because they are fixed. The text always comes last, where a long one is paged through without pushing the other fields away. Its line feeds are
 shown as `\n`. As in every displayed value, a backslash is shown as `\\` and each non-ASCII byte as
-`\xNN`, so a right-to-left override is shown and never acts. The Packages setting does not apply.
+`\xNN`, so a right-to-left override is shown and never acts. So is a space the screen would not
+let the user count: the first or last of a line, or one that follows another. The text
+`a  b ` and a line feed, then ` c`, is shown as `a \x20b\x20\n\x20c`. The Packages
+setting does not apply.
 
 The device returns the same 64-byte signature as for a transaction. Building the proof around it
 is the host's work, with the public key and the signature nested under `signature`:
@@ -414,23 +437,28 @@ The payload is not bounded by the device's memory. What is bounded, in `src/tx/m
 has to be kept for the review:
 
 - 512 decoded bytes per string value (`TX_TOO_LARGE` beyond). File names are limited to 256
-  bytes, as gno limits them. File bodies are streamed and only counted: a package holds up to
-  4,294,967,295 files and `2^64 - 1` bytes of bodies (`TX_TOO_LARGE` beyond).
+  bytes, as gno limits them. File bodies are streamed and only counted, a module file's
+  excepted (4096 bytes). The counters end at 4,294,967,295 files and `2^64 - 1` bytes of bodies
+  (`TX_TOO_LARGE` beyond); the hash of the payload ends earlier, at `2^61 - 1` bytes.
 - 3072 bytes of review. Each field costs its label, its value as displayed (escapes included)
-  and 2 bytes. A value of non-ASCII text displays four characters per byte.
+  and 2 bytes. A value of non-ASCII text displays four characters per byte, as does each space
+  shown as `\x20`: the first and last of a value, or of a line of a proof's text, and one that
+  follows another.
 - 58 fields and 8 messages.
 - 128 bytes per import path in executed source, 16 file names with an uppercase letter.
 - JSON nested 8 levels deep and keys of 32 bytes, which no accepted document exceeds
   (`TX_PARSING_FAIL` beyond).
 
 Exceeding a review limit returns `TX_TOO_LARGE`. Values are never truncated, the text of an
-off-chain proof included. Text whose length the payload sets is charged **before** it is
-rendered or stored, including what is kept aside until the payload ends: the memo, fee, gas,
+off-chain proof included. Text whose length the payload sets is charged **before** its
+displayed form is rendered or kept for the review, including what is kept aside until the
+payload ends: the memo, fee, gas,
 chain ID and the package's file names, imports and addresses. A hostile payload therefore hits
 `TX_TOO_LARGE` instead of exhausting the heap. Text of a fixed, small size (a date, a period, an
 address the device derives, the fingerprint, a warning) is rendered first and charged as it is
 added. The source scanner holds one file's findings, at most 16 imports and 8
-addresses, until that file's name arrives and they are charged. Long values stay fully
+addresses, until that file's name arrives and they are charged. Before the charge a value sits
+only in bounded scratch space: one string of at most 512 bytes, and that one file's findings. Long values stay fully
 reviewable: Nano devices page through them, and Stax/Flex/Apex open them in full with "More".
 
 The review limits come from Nano X. NBGL copies the review again (C strings plus per-field
@@ -450,8 +478,9 @@ is always announced: a warning for imports and addresses, and an "and N more" en
 
 The Ragger reference snapshots (`tests/standalone/snapshots/`) double as the picture of each flow.
 They are regenerated in place, for one device at a time, with
-`pytest tests/standalone --device stax --golden_run -k test_sign_clear` in the container
-`tests/standalone/usage.md` describes, so the images below always match the tests. Stax unless noted; Nano X, Flex and Apex P are under the same test names.
+`pytest tests/standalone --device stax --golden_run` in the container
+`tests/standalone/usage.md` describes, so the images below always match the tests. `-k` with a
+test's name limits the run to the flow that changed. Stax unless noted; Nano X, Flex and Apex P are under the same test names.
 
 ### Home and settings
 

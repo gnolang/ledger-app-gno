@@ -14,6 +14,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -22,6 +23,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strconv"
 )
 
 // maxInput bounds the document, which is held in memory whole.
@@ -61,10 +64,65 @@ func Fingerprint(files []file) string {
 	return hex.EncodeToString(whole.Sum(nil))
 }
 
+// object returns the members of a JSON object, refusing a key that repeats.
+func object(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return nil, err
+	}
+	if members == nil {
+		return nil, errors.New("not an object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(members))
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, _ := key.(string)
+		if seen[name] {
+			return nil, fmt.Errorf("the key %q is repeated", name)
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+	}
+	return members, nil
+}
+
+// text returns the string held under key, which must be present.
+func text(members map[string]json.RawMessage, key string) (string, error) {
+	raw, ok := members[key]
+	if !ok {
+		return "", fmt.Errorf("no %q", key)
+	}
+	var s string
+	if raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
+		return "", fmt.Errorf("%q is not a string", key)
+	}
+	return s, nil
+}
+
+// onlyKeys refuses a member of an object that is not one of allowed.
+func onlyKeys(members map[string]json.RawMessage, allowed ...string) error {
+	for key := range members {
+		if !slices.Contains(allowed, key) {
+			return fmt.Errorf("an unknown key %q", key)
+		}
+	}
+	return nil
+}
+
 // messages returns the one message list of doc: "msg" in a tx, "msgs" in a sign doc.
 func messages(doc []byte) ([]json.RawMessage, error) {
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(doc, &root); err != nil {
+	root, err := object(doc)
+	if err != nil {
 		return nil, fmt.Errorf("not a transaction or a sign doc: %w", err)
 	}
 	msg, isTx := root["msg"]
@@ -84,35 +142,66 @@ func messages(doc []byte) ([]json.RawMessage, error) {
 	return list, nil
 }
 
+// fileOf returns a file of a package, which holds a body and a name and nothing else.
+func fileOf(raw json.RawMessage) (file, error) {
+	members, err := object(raw)
+	if err != nil {
+		return file{}, err
+	}
+	if err := onlyKeys(members, "body", "name"); err != nil {
+		return file{}, err
+	}
+	name, err := text(members, "name")
+	if err != nil {
+		return file{}, err
+	}
+	body, err := text(members, "body")
+	if err != nil {
+		return file{}, err
+	}
+	return file{Name: name, Body: body}, nil
+}
+
 // packageOf returns the path and files of a package message's "package".
 func packageOf(raw json.RawMessage) (string, []file, error) {
-	if raw == nil {
+	if raw == nil || string(raw) == "null" {
 		return "", nil, errors.New("no package")
 	}
-	var pkg *struct {
-		Path  string `json:"path"`
-		Files []*struct {
-			Name *string `json:"name"`
-			Body *string `json:"body"`
-		} `json:"files"`
-	}
-	if err := json.Unmarshal(raw, &pkg); err != nil {
+	pkg, err := object(raw)
+	if err != nil {
 		return "", nil, fmt.Errorf("a malformed package: %w", err)
 	}
-	if pkg == nil {
-		return "", nil, errors.New("no package")
+	if err := onlyKeys(pkg, "files", "name", "path", "type"); err != nil {
+		return "", nil, fmt.Errorf("a malformed package: %w", err)
 	}
-	if len(pkg.Files) == 0 {
+	if _, err := text(pkg, "name"); err != nil {
+		return "", nil, fmt.Errorf("a malformed package: %w", err)
+	}
+	path, err := text(pkg, "path")
+	if err != nil {
+		return "", nil, fmt.Errorf("a malformed package: %w", err)
+	}
+	if kind, ok := pkg["type"]; ok {
+		if _, err := object(kind); err != nil {
+			return "", nil, fmt.Errorf(`a malformed package: "type": %w`, err)
+		}
+	}
+	var list []json.RawMessage
+	if err := json.Unmarshal(pkg["files"], &list); pkg["files"] != nil && err != nil {
+		return "", nil, errors.New(`a malformed package: "files" is not an array`)
+	}
+	if len(list) == 0 {
 		return "", nil, errors.New("a package without files")
 	}
-	files := make([]file, 0, len(pkg.Files))
-	for i, f := range pkg.Files {
-		if f == nil || f.Name == nil || f.Body == nil {
-			return "", nil, fmt.Errorf("file %d: no name or no body", i+1)
+	files := make([]file, 0, len(list))
+	for i, raw := range list {
+		f, err := fileOf(raw)
+		if err != nil {
+			return "", nil, fmt.Errorf("file %d: %w", i+1, err)
 		}
-		files = append(files, file{Name: *f.Name, Body: *f.Body})
+		files = append(files, f)
 	}
-	return pkg.Path, files, nil
+	return path, files, nil
 }
 
 // fingerprints returns one result per /vm.m_addpkg or /vm.m_run message of doc.
@@ -123,12 +212,12 @@ func fingerprints(doc []byte) ([]result, error) {
 	}
 	var out []result
 	for i, raw := range list {
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-			return nil, fmt.Errorf("message %d: not an object", i+1)
+		m, err := object(raw)
+		if err != nil {
+			return nil, fmt.Errorf("message %d: %w", i+1, err)
 		}
-		var typ string
-		if err := json.Unmarshal(m["@type"], &typ); err != nil || typ == "" {
+		typ, err := text(m, "@type")
+		if err != nil || typ == "" {
 			return nil, fmt.Errorf(`message %d: no "@type"`, i+1)
 		}
 		if typ != typeAddPackage && typ != typeRun {
@@ -155,6 +244,21 @@ func fingerprints(doc []byte) ([]result, error) {
 		return nil, errors.New("no message carries a package")
 	}
 	return out, nil
+}
+
+// printable returns s as it is when it is plain ASCII that cannot be mistaken
+// for anything else on a terminal, and as a quoted Go string otherwise.
+func printable(s string) string {
+	plain := s != ""
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < ' ' || c > '~' || c == '"' || c == '\\' {
+			plain = false
+		}
+	}
+	if plain {
+		return s
+	}
+	return strconv.QuoteToASCII(s)
 }
 
 // read returns all of r, or an error if it holds more than limit bytes.
@@ -196,7 +300,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		return err
 	}
 	for _, r := range results {
-		if _, err := fmt.Fprintf(stdout, "message %d  %s  %s\n", r.Index, r.Type, r.Path); err != nil {
+		if _, err := fmt.Fprintf(stdout, "message %d  %s  %s\n", r.Index, printable(r.Type), printable(r.Path)); err != nil {
 			return err
 		}
 		if _, err := fmt.Fprintf(stdout, "  files:       %d (%d bytes)\n", r.Files, r.Bytes); err != nil {

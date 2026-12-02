@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import types
@@ -39,11 +40,33 @@ LOCAL = {"ref": "local", "commit": "", "official": False}
 OFFICIAL = {"ref": "release 1.0.0", "commit": "abc", "official": True}
 
 
+def apdu(*data: int) -> str:
+    return bytes([0xE0, 0, 0, 0, len(data), *data]).hex()
+
+
+def install_script(marker: int = 1, app_name: str = "Gno.land") -> str:
+    """A minimal complete install script: delete, create, one segment whose load holds `marker`, commit."""
+    commands = [
+        apdu(0x0C, len(app_name), *app_name.encode()),
+        apdu(0x0B, 0, 0),
+        apdu(0x05, 0, 0, 0, 0),
+        apdu(0x06, 0, 0, marker),
+        apdu(0x07),
+        apdu(0x08, 0, 0),
+        apdu(0x09),
+    ]
+    return "\n".join(commands) + "\n"
+
+
+def app_hash(target: str) -> str:
+    return hashlib.sha256(target.encode()).hexdigest()
+
+
 def fake_elf_metadata(elf_path: Path) -> dict[str, str]:
     return json.loads(elf_path.read_text())
 
 
-def add_build(target_dir: Path, directory: str, target: str, target_id: str, script: str = "e001\n") -> Path:
+def add_build(target_dir: Path, directory: str, target: str, target_id: str, script: str | None = None) -> Path:
     """Lay out one device's build outputs; the ELF stand-in holds its own metadata as JSON."""
     release = target_dir / directory / "release"
     release.mkdir(parents=True)
@@ -56,8 +79,8 @@ def add_build(target_dir: Path, directory: str, target: str, target_id: str, scr
         "sdk_version": "1.0.0",
     }
     (release / ELF_NAME).write_text(json.dumps(metadata))
-    (release / f"{ELF_NAME}.apdu").write_text(script)
-    (release / f"{ELF_NAME}.sha256").write_text(f"hash-of-{target}\n")
+    (release / f"{ELF_NAME}.apdu").write_text(install_script() if script is None else script)
+    (release / f"{ELF_NAME}.sha256").write_text(app_hash(target) + "\n")
     return release
 
 
@@ -78,7 +101,7 @@ class MakeBundleTest(unittest.TestCase):
 
     def add_all_devices(self) -> None:
         for target, target_id in TARGET_IDS.items():
-            add_build(self.target_dir, target, target, target_id, script=f"e0{target_id[2:]}\n")
+            add_build(self.target_dir, target, target, target_id, script=install_script(int(target_id[4], 16)))
 
     def bundle(self, source: dict) -> dict:
         with contextlib.redirect_stdout(io.StringIO()):
@@ -100,7 +123,7 @@ class MakeBundleTest(unittest.TestCase):
         )
         for app in manifest["apps"]:
             content = (self.out_dir / app["apdu_file"]).read_bytes()
-            self.assertEqual(content, f"e0{app['target_id'][2:]}\n".encode())
+            self.assertEqual(content, install_script(int(app["target_id"][4], 16)).encode())
             self.assertEqual(app["apdu_sha256"], hashlib.sha256(content).hexdigest())
 
     def test_official_bundle_refuses_a_substituted_target(self) -> None:
@@ -143,34 +166,34 @@ class MakeBundleTest(unittest.TestCase):
         self.assert_refused(LOCAL, "Two builds of stax")
 
     def test_failed_rebuild_leaves_the_bundle_untouched(self) -> None:
-        nanos2 = add_build(self.target_dir, "nanosplus", "nanos2", "0x33100004", script="e001\n")
+        nanos2 = add_build(self.target_dir, "nanosplus", "nanos2", "0x33100004")
         stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
         self.bundle(LOCAL)
         before = snapshot(self.out_dir)
         self.assertEqual(sorted(before), ["manifest.json", "nanos2.apdu", "stax.apdu"])
 
         # The first device's script changes and a later one is incomplete.
-        (nanos2 / f"{ELF_NAME}.apdu").write_text("e002\n")
+        (nanos2 / f"{ELF_NAME}.apdu").write_text(install_script(2))
         (stax / f"{ELF_NAME}.sha256").unlink()
         self.assert_refused(LOCAL, "Missing")
         self.assertEqual(snapshot(self.out_dir), before)
 
-        (stax / f"{ELF_NAME}.sha256").write_text("hash-of-stax\n")
+        (stax / f"{ELF_NAME}.sha256").write_text(app_hash("stax") + "\n")
         self.assert_refused(OFFICIAL, "missing: apex_p, flex")
         self.assertEqual(snapshot(self.out_dir), before)
         self.assertEqual([p.name for p in self.out_dir.parent.iterdir()], ["bundle"])
 
     def test_rebuild_replaces_the_whole_bundle(self) -> None:
-        nanos2 = add_build(self.target_dir, "nanosplus", "nanos2", "0x33100004", script="e001\n")
+        nanos2 = add_build(self.target_dir, "nanosplus", "nanos2", "0x33100004")
         stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
         self.bundle(LOCAL)
 
-        (nanos2 / f"{ELF_NAME}.apdu").write_text("e002\n")
+        (nanos2 / f"{ELF_NAME}.apdu").write_text(install_script(2))
         (stax / ELF_NAME).unlink()
         manifest = self.bundle(LOCAL)
         self.assertEqual(sorted(snapshot(self.out_dir)), ["manifest.json", "nanos2.apdu"])
-        self.assertEqual((self.out_dir / "nanos2.apdu").read_bytes(), b"e002\n")
-        self.assertEqual(manifest["apps"][0]["apdu_sha256"], hashlib.sha256(b"e002\n").hexdigest())
+        self.assertEqual((self.out_dir / "nanos2.apdu").read_bytes(), install_script(2).encode())
+        self.assertEqual(manifest["apps"][0]["apdu_sha256"], hashlib.sha256(install_script(2).encode()).hexdigest())
         self.assertEqual([p.name for p in self.out_dir.parent.iterdir()], ["bundle"])
 
     def test_output_that_is_not_a_bundle_is_not_replaced(self) -> None:
@@ -183,6 +206,176 @@ class MakeBundleTest(unittest.TestCase):
         (self.out_dir / "notes.txt").unlink()
         self.bundle(LOCAL)
         self.assertTrue((self.out_dir / "manifest.json").is_file())
+
+    def test_directory_with_an_unrelated_manifest_is_not_replaced(self) -> None:
+        add_build(self.target_dir, "stax", "stax", "0x33200004")
+        self.out_dir.mkdir(parents=True)
+        (self.out_dir / "background.js").write_text("keep me")
+        for manifest in ('{"manifest_version": 3, "name": "extension"}', "not json", "[]", '{"schema": 1}'):
+            (self.out_dir / "manifest.json").write_text(manifest)
+            before = snapshot(self.out_dir)
+            self.assert_refused(LOCAL, "Refusing to replace")
+            self.assertEqual(snapshot(self.out_dir), before)
+
+    def test_bundle_with_an_extra_or_missing_file_is_not_replaced(self) -> None:
+        add_build(self.target_dir, "stax", "stax", "0x33200004")
+        self.bundle(LOCAL)
+
+        (self.out_dir / "notes.txt").write_text("keep me")
+        before = snapshot(self.out_dir)
+        self.assert_refused(LOCAL, "Refusing to replace")
+        self.assertEqual(snapshot(self.out_dir), before)
+
+        (self.out_dir / "notes.txt").unlink()
+        (self.out_dir / "stax.apdu").rename(self.out_dir / "other.apdu")
+        self.assert_refused(LOCAL, "Refusing to replace")
+
+        (self.out_dir / "other.apdu").unlink()
+        (self.out_dir / "stax.apdu").mkdir()
+        self.assert_refused(LOCAL, "Refusing to replace")
+
+    def test_symlinked_output_is_not_replaced(self) -> None:
+        add_build(self.target_dir, "stax", "stax", "0x33200004")
+        self.bundle(LOCAL)
+        real_dir = self.out_dir.rename(self.out_dir.parent / "real")
+        before = snapshot(real_dir)
+        add_build(self.target_dir, "flex", "flex", "0x33300004")
+
+        os.symlink(real_dir, self.out_dir, target_is_directory=True)
+        self.assert_refused(LOCAL, "symbolic link")
+        self.assertTrue(self.out_dir.is_symlink())
+        self.assertEqual(snapshot(real_dir), before)
+
+        self.out_dir.unlink()
+        empty_dir = self.out_dir.parent / "empty"
+        empty_dir.mkdir()
+        os.symlink(empty_dir, self.out_dir, target_is_directory=True)
+        self.assert_refused(LOCAL, "symbolic link")
+        self.assertEqual(list(empty_dir.iterdir()), [])
+
+    def rebuild_with_failing_renames(self, error: BaseException, failing_calls: set[int]) -> dict[str, bytes]:
+        """Rebuild over an existing bundle; the renames are: bundle aside, new bundle in, bundle back."""
+        nanos2 = add_build(self.target_dir, "nanosplus", "nanos2", "0x33100004")
+        self.bundle(LOCAL)
+        before = snapshot(self.out_dir)
+        (nanos2 / f"{ELF_NAME}.apdu").write_text(install_script(2))
+
+        real_rename = Path.rename
+        calls = 0
+
+        def rename(path: Path, target: Path) -> Path:
+            nonlocal calls
+            calls += 1
+            if calls in failing_calls:
+                raise error
+            return real_rename(path, target)
+
+        with (
+            mock.patch.object(Path, "rename", rename),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            self.assertRaises(type(error)),
+        ):
+            self.bundle(LOCAL)
+        self.stderr = stderr.getvalue()
+        return before
+
+    def test_failed_swap_restores_the_previous_bundle(self) -> None:
+        for error in (OSError("injected"), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                self.setUp()
+                before = self.rebuild_with_failing_renames(error, {2})
+                self.assertEqual(snapshot(self.out_dir), before)
+                self.assertEqual([p.name for p in self.out_dir.parent.iterdir()], ["bundle"])
+
+    def test_failed_restoration_keeps_the_previous_bundle(self) -> None:
+        for errors in ((KeyboardInterrupt(), {2, 3}), (OSError("injected"), {2, 3})):
+            with self.subTest(error=type(errors[0]).__name__):
+                self.setUp()
+                before = self.rebuild_with_failing_renames(*errors)
+                self.assertFalse(self.out_dir.exists())
+                (work_dir,) = self.out_dir.parent.iterdir()
+                self.assertEqual(snapshot(work_dir / "old"), before)
+                self.assertIn(str(work_dir / "old"), self.stderr)
+
+    def test_destination_changed_during_the_build_is_not_replaced(self) -> None:
+        real_mkdtemp = tempfile.mkdtemp
+
+        def mkdtemp_after_a_change(**kwargs: str) -> str:
+            self.out_dir.mkdir(exist_ok=True)
+            (self.out_dir / "notes.txt").write_text("keep me")
+            return real_mkdtemp(**kwargs)
+
+        for start in ("absent", "empty", "bundle"):
+            with self.subTest(start=start):
+                self.setUp()
+                self.out_dir.parent.mkdir()
+                add_build(self.target_dir, "stax", "stax", "0x33200004")
+                if start == "empty":
+                    self.out_dir.mkdir()
+                if start == "bundle":
+                    self.bundle(LOCAL)
+                with mock.patch.object(make_bundle.tempfile, "mkdtemp", mkdtemp_after_a_change):
+                    self.assert_refused(LOCAL, "its content changed")
+                self.assertEqual((self.out_dir / "notes.txt").read_text(), "keep me")
+                self.assertEqual((self.out_dir / "stax.apdu").exists(), start == "bundle")
+                self.assertEqual([p.name for p in self.out_dir.parent.iterdir()], ["bundle"])
+
+    def test_script_of_another_app_is_refused(self) -> None:
+        add_build(self.target_dir, "stax", "stax", "0x33200004", script=install_script(app_name="Bitcoin"))
+        self.assert_refused(LOCAL, "does not delete the app named 'Gno.land'")
+        self.assertFalse(self.out_dir.exists())
+
+    def test_malformed_app_hash_is_refused(self) -> None:
+        stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
+        self.bundle(LOCAL)
+        before = snapshot(self.out_dir)
+        for content in (
+            "hash-of-stax\n",
+            "",
+            app_hash("stax").upper() + "\n",
+            app_hash("stax")[:-1] + "\n",
+            app_hash("stax") + "00\n",
+        ):
+            with self.subTest(content=content):
+                (stax / f"{ELF_NAME}.sha256").write_text(content)
+                self.assert_refused(LOCAL, "does not hold a SHA-256")
+                self.assertEqual(snapshot(self.out_dir), before)
+
+    def test_stale_nano_x_build_does_not_block_the_bundle(self) -> None:
+        add_build(self.target_dir, "stax", "stax", "0x33200004")
+        nanox = add_build(self.target_dir, "nanox", "nanox", "0x33000004") / ELF_NAME
+        nanox.write_text(nanox.read_text().replace("1.0.0", "0.9.0"))
+        manifest = self.bundle(LOCAL)
+        self.assertEqual([app["device"] for app in manifest["apps"]], ["stax"])
+        self.assertEqual(manifest["app_version"], "1.0.0")
+
+        (self.target_dir / "stax" / "release" / ELF_NAME).unlink()
+        self.assert_refused(LOCAL, "No sideloadable device")
+
+    def test_incomplete_install_script_is_refused(self) -> None:
+        stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
+        self.bundle(LOCAL)
+        before = snapshot(self.out_dir)
+        lines = install_script().splitlines()
+        bad_scripts = {
+            "does not end with the commit": "\n".join(lines[:-1]) + "\n",
+            "not a complete install script": lines[0] + "\n",
+            "declares 4 data bytes and holds 3": "\n".join([*lines[:3], "e000000004060000", *lines[4:]]) + "\n",
+            "declares 1 data bytes and holds 2": "\n".join([*lines[:-1], "e0000000010900"]) + "\n",
+            "not hexadecimal": "\n".join([*lines[:-1], "zz"]) + "\n",
+            "shorter than a header and an opcode": "\n".join([*lines[:-1], "e000000000", lines[-1]]) + "\n",
+            "does not start by deleting": "\n".join(lines[1:]) + "\n",
+            "does not load whole segments": "\n".join([*lines[:2], lines[-1]]) + "\n",
+            "does not load whole segments between": "\n".join([*lines[:3], *lines[4:]]) + "\n",
+            "does not load whole segments between the": "\n".join([*lines[:5], lines[-1]]) + "\n",
+            "does not load whole segments between the creation": "\n".join([*lines, *lines[2:]]) + "\n",
+            "does not start": "",
+        }
+        for message, script in bad_scripts.items():
+            with self.subTest(message=message):
+                (stax / f"{ELF_NAME}.apdu").write_text(script)
+                self.assert_refused(LOCAL, message)
+                self.assertEqual(snapshot(self.out_dir), before)
 
 
 if __name__ == "__main__":

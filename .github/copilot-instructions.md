@@ -14,7 +14,7 @@ Generic Ledger rules are in `.github/instructions/` (a symlink into the `ledger-
 - `src/bip32.rs` — accepts only `m/44'/118'/a'/0/i`.
 - `src/app_ui/`, `src/settings.rs` — NBGL screens and the NVM "Packages" switch. The home screen and "Show address" call NBGL's C use cases directly; see `CLAUDE.md` for why.
 
-`SIGN_TX` opens a session with a path chunk, then hashes and parses each payload chunk as it arrives; the payload is never buffered. Any error the app returns drops the session. Commands the SDK answers itself do not reach the app (`docs/APDU.md`, "When a session closes").
+`SIGN_TX` opens a session with a path chunk, then hashes and parses each payload chunk as it arrives; the payload is never buffered. Any error the app returns drops the session, except the busy answer during "Show address", which processes nothing. Commands the SDK answers itself do not reach the app (`docs/APDU.md`, "When a session closes").
 
 ## Build & Test Workflow
 
@@ -33,7 +33,7 @@ pytest tests/standalone/ --tb=short -v --device nanosp    # nanosp | nanox | sta
 ## Critical Constraints
 
 - `#![no_std]`: use `alloc::{vec::Vec, string::String, format}`, never `std::`.
-- Treat every APDU byte as untrusted. Fail closed: reject, never truncate or default.
+- Treat every APDU byte as untrusted. Fail closed: reject, never truncate a value or assume one. The two defined exceptions are in `docs/GNO.instructions.md`: a package's lists are cut at a stated length with the rest announced, and an absent `omitempty` field is shown as what its absence means.
 - Signing always goes through a review screen. `GET_PUBLIC_KEY` shows the address only when the host asks for confirmation (`P1 = 0x01`); with `P1 = 0x00` it returns the key silently, so a client that promises the user verified an address must use the confirmed mode.
 - The only blind-signing path is package messages behind the "Packages" setting.
 - Python tests build payloads from named values or the shared vectors, not raw hex literals. The exception is a deliberately malformed frame.

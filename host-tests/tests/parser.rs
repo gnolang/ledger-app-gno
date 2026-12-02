@@ -783,6 +783,45 @@ fn display_escapes_unprintable_bytes() {
 }
 
 #[test]
+fn spaces_a_screen_would_not_show_are_escaped() {
+    let shown = |value: &str| {
+        let mut out = String::new();
+        encoding::push_display(&mut out, value.as_bytes());
+        assert_eq!(
+            encoding::display_len(value.as_bytes()),
+            out.len(),
+            "{value:?}"
+        );
+        out
+    };
+    for (value, expected) in [
+        ("", ""),
+        ("a b", "a b"),
+        (" ", "\\x20"),
+        ("  ", "\\x20\\x20"),
+        ("   ", "\\x20\\x20\\x20"),
+        (" a", "\\x20a"),
+        ("a ", "a\\x20"),
+        ("a  b", "a \\x20b"),
+        ("a   b", "a \\x20\\x20b"),
+        (" a b ", "\\x20a b\\x20"),
+        ("a \\ b", "a \\\\ b"),
+        ("a \u{e9}", "a \\xc3\\xa9"),
+    ] {
+        assert_eq!(shown(value), expected, "{value:?}");
+    }
+    // In a review: a call's arguments of one space and of two differ.
+    let v = vectors();
+    let args = r#""args":["1","Hello","World"]"#;
+    let doc = case(&v, "call").replacen(args, r#""args":[" ","  ","a  b "]"#, 1);
+    let f = fields(&parse(&v.address, &doc).unwrap());
+    let arg = |n: &str| f.iter().find(|(name, _)| name == n).unwrap().1.clone();
+    assert_eq!(arg("Arg 1"), "\\x20");
+    assert_eq!(arg("Arg 2"), "\\x20\\x20");
+    assert_eq!(arg("Arg 3"), "a \\x20b\\x20");
+}
+
+#[test]
 fn rejects_oversized_values_instead_of_truncating() {
     let v = vectors();
     let long = "x".repeat(host_tests::tx::MAX_VALUE_LEN + 1);

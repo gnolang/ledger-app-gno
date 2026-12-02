@@ -16,6 +16,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from apdu_script import APDU_HEADER_LEN, ScriptError, parse_install_script
 from ledgerblue.comm import get_possible_error_cause, getDongle
 from ledgerblue.commException import CommException
 from ledgerblue.deployed import getDeployedSecretV2
@@ -28,7 +29,6 @@ MANIFEST_SCHEMA = 1
 # Dashboard "get device info" command: the response starts with the 4-byte target ID.
 GET_DEVICE_INFO_APDU = bytes([0xE0, 0x01, 0x00, 0x00, 0x00])
 TARGET_ID_LEN = 4
-APDU_HEADER_LEN = 5
 SECURE_CHANNEL_CLA = 0xE0
 
 # Display names only; the bundle manifest is the authority on which targets can be installed.
@@ -124,15 +124,15 @@ def load_bundle(bundle_dir: Path) -> Bundle:
     return Bundle(app_name=manifest["app_name"], app_version=manifest["app_version"], source=source, apps=apps)
 
 
-def read_verified_apdus(app: AppEntry) -> list[bytes]:
-    """Read the install script, refusing it if it does not match the manifest checksum."""
+def read_verified_apdus(app: AppEntry, app_name: str) -> list[bytes]:
+    """Read the install script, refusing it unless it matches the manifest checksum and fully installs `app_name`."""
     content = app.apdu_path.read_bytes()
     if hashlib.sha256(content).hexdigest() != app.apdu_sha256:
         raise InstallerError(f"The app file {app.apdu_path.name} is corrupted (checksum mismatch). Download the installer again.")
-    apdus = [bytes.fromhex(line) for line in content.decode("ascii").splitlines() if line.strip()]
-    if not apdus or any(len(apdu) < APDU_HEADER_LEN for apdu in apdus):
-        raise InstallerError(f"The app file {app.apdu_path.name} is malformed.")
-    return apdus
+    try:
+        return parse_install_script(content, app_name)
+    except ScriptError as e:
+        raise InstallerError(f"The app file {app.apdu_path.name} is malformed ({e}). Nothing was sent to the device.") from e
 
 
 def device_name(target_id: int) -> str:
@@ -241,7 +241,7 @@ def install(bundle: Bundle, args: argparse.Namespace) -> None:
             print(f"\nDone: {bundle.app_name} was removed from your device.")
             return
 
-        apdus = read_verified_apdus(app)
+        apdus = read_verified_apdus(app, bundle.app_name)
         print(f"\nApp identifier (shown on the device during installation):\n  {app.app_hash}")
         print("\nOn your device, allow the manager, then confirm the installation if asked.")
         loader = open_secure_channel(dongle, target_id, args.verbose)

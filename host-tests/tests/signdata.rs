@@ -503,6 +503,26 @@ fn origin_is_written_as_a_browser_writes_it() {
 }
 
 #[test]
+fn spaces_in_the_text_are_counted_on_screen() {
+    for (text, shown) in [
+        (" ", r"\x20"),
+        ("  ", r"\x20\x20"),
+        (r"  \nto you ", r"\x20\x20\nto you\x20"),
+        (r"a \n b", r"a\x20\n\x20b"),
+    ] {
+        let r = parse(&with_field("data", text)).unwrap();
+        assert_eq!(r.fields.last().unwrap().value, shown, "{text:?}");
+    }
+    // The widest text there is: every byte a space, four characters each.
+    let spaces = " ".repeat(MAX_VALUE_LEN);
+    let r = parse(&with_field("data", &spaces)).unwrap();
+    assert_eq!(
+        r.fields.last().unwrap().value,
+        r"\x20".repeat(MAX_VALUE_LEN)
+    );
+}
+
+#[test]
 fn the_text_is_shown_whole_or_refused() {
     // Each text ends in characters found nowhere else in it, so a review that
     // lost or altered its tail would not match.

@@ -3,10 +3,10 @@ index, and the device shows the address at m/44'/118'/<account>'/0/<index>,
 with no host involved."""
 
 import pytest
-from application_client.gno_command_sender import Errors, GnoCommandSender
-from application_client.gno_response_unpacker import unpack_get_public_key_response
+from application_client.gno_command_sender import CLA, P1, P2, Errors, GnoCommandSender, InsType
+from application_client.gno_response_unpacker import unpack_get_public_key_response, unpack_sign_tx_response
 from application_client.navigation import leave_keypad, open_show_address, type_digits
-from application_client.utils import load_vectors
+from application_client.utils import load_vectors, reference_signature, sign_bytes
 from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavInsID
 
@@ -99,6 +99,30 @@ def test_show_address_matches_gno(device, backend, navigator):
     shown = review_text(device, backend, navigator)
     assert account["address"] in shown
     assert "m/44'/118'/1'/0/2" in shown
+
+
+def test_show_address_leaves_a_session_as_it_is(device, backend, navigator, scenario_navigator):
+    """A chunk answered busy during the flow was not processed and did not
+    close the session: resent after the flow, it leads to gno's signature,
+    which only the untouched parser and digest can."""
+    name = "send"
+    payload = sign_bytes(VECTORS, name)
+    first_chunk_len = 100
+    client = GnoCommandSender(backend)
+    client.sign_tx_start("m/" + VECTORS["path"])
+    backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=payload[:first_chunk_len])
+    rest = payload[first_chunk_len:]
+    backend.wait_for_home_screen()
+    navigator.navigate(open_show_address(device), screen_change_before_first_instruction=False)
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=rest)
+    assert e.value.status == Errors.SW_COMMAND_NOT_ACCEPTED
+    navigator.navigate(leave_keypad(device), screen_change_before_first_instruction=False)
+    backend.wait_for_home_screen()
+    with backend.exchange_async(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=rest):
+        scenario_navigator.review_approve(do_comparison=False)
+    signature = unpack_sign_tx_response(backend.last_async_response.data)
+    assert signature == reference_signature(VECTORS, name)
 
 
 def test_show_address_keeps_the_screen(device, backend, navigator):

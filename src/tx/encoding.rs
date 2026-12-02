@@ -316,17 +316,39 @@ pub fn format_utc(ts: u64) -> String {
     out
 }
 
+/// How a byte of a displayed value is shown.
+enum Shown {
+    Plain,
+    /// The backslash, doubled.
+    Doubled,
+    /// `\xNN`.
+    Hex,
+}
+
+const SPACE: u8 = b' ';
+
+/// A screen shows a space only between two other characters: at either end
+/// of a value, or after another space, it could not be counted.
+fn shown(bytes: &[u8], at: usize) -> Shown {
+    match bytes[at] {
+        b'\\' => Shown::Doubled,
+        SPACE if at == 0 || at + 1 == bytes.len() || bytes[at - 1] == SPACE => Shown::Hex,
+        0x20..=0x7e => Shown::Plain,
+        _ => Shown::Hex,
+    }
+}
+
 /// Renders arbitrary bytes as unambiguous printable ASCII.
 ///
-/// Anything outside printable ASCII is shown as `\xNN` and the backslash as
-/// `\\`, so no two distinct values display alike and the device font never
-/// meets a byte it cannot draw.
+/// Anything outside printable ASCII is shown as `\xNN`, as is a space the
+/// screen would not show, and the backslash as `\\`. No two distinct values
+/// display alike, and the device font never meets a byte it cannot draw.
 pub fn push_display(out: &mut String, bytes: &[u8]) {
-    for &b in bytes {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            0x20..=0x7e => out.push(b as char),
-            _ => {
+    for (at, &b) in bytes.iter().enumerate() {
+        match shown(bytes, at) {
+            Shown::Plain => out.push(b as char),
+            Shown::Doubled => out.push_str("\\\\"),
+            Shown::Hex => {
                 let _ = write!(out, "\\x{:02x}", b);
             }
         }
@@ -336,12 +358,11 @@ pub fn push_display(out: &mut String, bytes: &[u8]) {
 /// The length `push_display` renders `bytes` to, so it can be charged against
 /// the review budget before anything is allocated.
 pub fn display_len(bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .map(|&b| match b {
-            b'\\' => 2,
-            0x20..=0x7e => 1,
-            _ => 4,
+    (0..bytes.len())
+        .map(|at| match shown(bytes, at) {
+            Shown::Plain => 1,
+            Shown::Doubled => 2,
+            Shown::Hex => 4,
         })
         .sum()
 }

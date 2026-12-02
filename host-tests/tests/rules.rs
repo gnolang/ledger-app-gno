@@ -490,6 +490,8 @@ fn a_deployment_goes_to_a_realm_or_a_pure_package() {
         ("gno.land/r/demo/internal/x", true),
         ("gno.land/r/demo/x_tests", true),
         ("gno.land/p/demo/x/v2", false),
+        ("gno.land/r/demo/myfiletests", true),
+        ("gno.land/r/filetests/x", true),
         (longest.as_str(), true),
     ] {
         assert_eq!(
@@ -510,6 +512,8 @@ fn a_deployment_goes_to_a_realm_or_a_pure_package() {
         "gno.land/r/demo_test",
         "gno.land/r/demo/x_test",
         "gno.land/p/demo/x_filetest",
+        "gno.land/r/demo/filetests",
+        "gno.land/p/filetests",
         "gno.land/r/a__b",
         "gno.land/r/demo/x_",
         "gno.l/r/demo",
@@ -550,12 +554,25 @@ fn a_deployment_goes_to_a_realm_or_a_pure_package() {
     for to in [
         r#""path":"hello""#,
         r#""path":"gno.land/e/demo/hello""#,
-        r#""path":"gno.land/r/demo/hello_test""#,
         r#""path":"gno.land/r/demo/hi""#,
         r#""path":"gno.land/r/demo/hello/v1/v2""#,
     ] {
         assert_eq!(
             changed(&v, "addpkg", path, to).err(),
+            Some(Error::InvalidValue),
+            "{to}"
+        );
+    }
+    // Each of these is named after its path, so only the path is at fault.
+    let named = r#""name":"hello","path":"gno.land/r/demo/hello""#;
+    for to in [
+        r#""name":"hello_test","path":"gno.land/r/demo/hello_test""#,
+        r#""name":"hello_filetest","path":"gno.land/r/demo/hello_filetest""#,
+        r#""name":"filetests","path":"gno.land/r/demo/filetests""#,
+        r#""name":"hello","path":"hello""#,
+    ] {
+        assert_eq!(
+            changed(&v, "addpkg", named, to).err(),
             Some(Error::InvalidValue),
             "{to}"
         );
@@ -578,15 +595,17 @@ fn a_deployment_goes_to_a_realm_or_a_pure_package() {
     assert_eq!(value(&r, "Send"), "0.000001 GNOT");
 }
 
-/// The vector `name` with its package's files replaced by `names`, each with
-/// a tiny body.
-fn with_files(v: &Vectors, name: &str, names: &[&str]) -> Result<Review, Error> {
+const MODULE: &str = "gnomod.toml";
+
+/// The vector `name` with its package's files replaced by `files`, each a
+/// name and a body of that many bytes.
+fn with_sized_files(v: &Vectors, name: &str, files: &[(&str, usize)]) -> Result<Review, Error> {
     let doc = case(v, name);
     let start = doc.find("\"files\":[").unwrap() + "\"files\":[".len();
     let end = doc.find("],\"name\":\"").unwrap();
-    let files: Vec<String> = names
+    let files: Vec<String> = files
         .iter()
-        .map(|n| format!("{{\"body\":\"package hello\\n\",\"name\":\"{n}\"}}"))
+        .map(|(n, size)| format!("{{\"body\":\"{}\",\"name\":\"{n}\"}}", "a".repeat(*size)))
         .collect();
     parse(
         &v.address,
@@ -594,8 +613,85 @@ fn with_files(v: &Vectors, name: &str, names: &[&str]) -> Result<Review, Error> 
     )
 }
 
+/// The vector `name` with its package's files replaced by `names`, each with
+/// a tiny body.
+fn with_files(v: &Vectors, name: &str, names: &[&str]) -> Result<Review, Error> {
+    let files: Vec<(&str, usize)> = names.iter().map(|n| (*n, 8)).collect();
+    with_sized_files(v, name, &files)
+}
+
+/// A deployment of `names` and of the module file every deployment has, put
+/// where the names' order wants it.
 fn addpkg_with_files(v: &Vectors, names: &[&str]) -> Result<Review, Error> {
-    with_files(v, "addpkg", names)
+    let mut names = names.to_vec();
+    if !names.contains(&MODULE) {
+        let at = names
+            .iter()
+            .position(|n| *n > MODULE)
+            .unwrap_or(names.len());
+        names.insert(at, MODULE);
+    }
+    with_files(v, "addpkg", &names)
+}
+
+#[test]
+fn a_package_has_the_module_file_gno_reads() {
+    let v = vectors();
+    // A deployment has a gnomod.toml and no gno.mod. A script needs neither.
+    assert!(with_files(&v, "addpkg", &["a.gno", MODULE]).is_ok());
+    for names in [
+        &["a.gno"][..],
+        &["a.gno", "gno.mod"][..],
+        &["a.gno", "gno.mod", MODULE][..],
+        &["GNOMOD.toml", "a.gno"][..],
+        &["a.gno", "gnomod.md"][..],
+    ] {
+        assert_eq!(
+            with_files(&v, "addpkg", names).err(),
+            Some(Error::InvalidValue),
+            "{names:?}"
+        );
+    }
+    for names in [
+        &["a.gno"][..],
+        &["a.gno", "gno.mod"][..],
+        &["a.gno", MODULE][..],
+    ] {
+        assert!(with_files(&v, "run", names).is_ok(), "{names:?}");
+    }
+
+    // Either module file is at most 4096 bytes, in both messages.
+    let limit = rules::MAX_MODULE_LEN as usize;
+    assert_eq!(limit, 4096);
+    for (name, module) in [("addpkg", MODULE), ("run", MODULE), ("run", "gno.mod")] {
+        assert!(
+            with_sized_files(&v, name, &[("a.gno", 8), (module, limit)]).is_ok(),
+            "{name} {module}"
+        );
+        assert_eq!(
+            with_sized_files(&v, name, &[("a.gno", 8), (module, limit + 1)]).err(),
+            Some(Error::InvalidValue),
+            "{name} {module}"
+        );
+    }
+    // gno reads the deprecated file only when the script has no other.
+    assert!(with_sized_files(
+        &v,
+        "run",
+        &[("a.gno", 8), ("gno.mod", limit + 1), (MODULE, limit)]
+    )
+    .is_ok());
+    assert_eq!(
+        with_sized_files(
+            &v,
+            "run",
+            &[("a.gno", 8), ("gno.mod", limit), (MODULE, limit + 1)]
+        )
+        .err(),
+        Some(Error::InvalidValue)
+    );
+    // No other file is limited.
+    assert!(with_sized_files(&v, "addpkg", &[("a.gno", limit + 1), (MODULE, 8)]).is_ok());
 }
 
 #[test]
@@ -603,10 +699,10 @@ fn a_package_holds_a_file_the_chain_executes() {
     let v = vectors();
     for name in ["addpkg", "run"] {
         assert!(
-            with_files(&v, name, &["README.md", "a.gno"]).is_ok(),
+            with_files(&v, name, &["README.md", "a.gno", MODULE]).is_ok(),
             "{name}"
         );
-        for names in [&["README.md"][..], &["LICENSE", "gnomod.toml"][..]] {
+        for names in [&["README.md", MODULE][..], &["LICENSE", MODULE][..]] {
             assert_eq!(
                 with_files(&v, name, names).err(),
                 Some(Error::InvalidValue),
@@ -623,7 +719,7 @@ fn a_package_holds_a_file_the_chain_executes() {
             "{names:?}"
         );
     }
-    // A script carries no tests.
+    // A script carries no tests, even beside its code.
     for names in [
         &["a.gno", "a_test.gno"][..],
         &["a.gno", "a_filetest.gno"][..],
@@ -701,7 +797,7 @@ fn package_files_are_named_as_gno_requires() {
     assert!(addpkg_with_files(&v, &["LICENSE", "README.md", "a.gno", "gnomod.toml"]).is_ok());
     for name in ["Readme.md", "a", "a.GNO", "..gno", "a b.gno"] {
         assert_eq!(
-            addpkg_with_files(&v, &[name]).err(),
+            addpkg_with_files(&v, &[name, "x.gno"]).err(),
             Some(Error::InvalidValue),
             "{name}"
         );
@@ -709,11 +805,11 @@ fn package_files_are_named_as_gno_requires() {
     // Names that differ by case alone are refused, wherever the sort order
     // puts the other files.
     for names in [
-        &["README.md", "readme.md"][..],
+        &["README.md", "readme.md", "x.gno"][..],
         &["README.md", "a.gno", "gnomod.toml", "readme.md"][..],
         &["A.gno", "B.gno", "a.gno"][..],
         &["LICENSE", "a.gno", "license"][..],
-        &["A-1.md", "B.md", "a-1.md"][..],
+        &["A-1.md", "B.md", "a-1.md", "x.gno"][..],
     ] {
         assert_eq!(
             addpkg_with_files(&v, names).err(),
@@ -846,4 +942,33 @@ fn a_transaction_is_charged_for_what_it_shows() {
         with(&[first, "a".repeat(2 + room)]).err(),
         Some(Error::ReviewTooLarge)
     );
+}
+
+/// The vector `name` with the send vector's message after its own.
+fn followed_by_a_send(v: &Vectors, name: &str) -> String {
+    let send = case(v, "send");
+    let message = &send[send.find("\"msgs\":[").unwrap() + "\"msgs\":[".len()
+        ..send.find("],\"sequence\"").unwrap()];
+    let doc = case(v, name);
+    let end = doc.find("],\"sequence\"").unwrap();
+    format!("{},{}{}", &doc[..end], message, &doc[end..])
+}
+
+#[test]
+fn a_later_message_does_not_lift_the_gate() {
+    let v = vectors();
+    for (name, blind) in [
+        ("addpkg", true),
+        ("run", true),
+        ("create_session_run", false),
+        ("create_session_minimal", false),
+    ] {
+        let alone = parse(&v.address, &case(&v, name)).unwrap();
+        assert_eq!((alone.blind, alone.runs_code), (blind, true), "{name}");
+        let r = parse(&v.address, &followed_by_a_send(&v, name)).unwrap();
+        assert_eq!((r.blind, r.runs_code), (blind, true), "{name} then a send");
+        assert_eq!(r.fields.iter().filter(|f| f.name == "Message 2").count(), 1);
+    }
+    let r = parse(&v.address, &followed_by_a_send(&v, "send")).unwrap();
+    assert_eq!((r.blind, r.runs_code), (false, false));
 }

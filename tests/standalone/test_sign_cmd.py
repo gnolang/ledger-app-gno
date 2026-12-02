@@ -316,6 +316,7 @@ def test_sign_at_message_and_field_limits(backend, scenario_navigator):
 
 
 FEE = b'"fee":{"amount":[{"amount":"1000","denom":"ugnot"}],"gas":"100000"}'
+HELLO = b'"name":"hello","path":"gno.land/r/demo/hello"'
 SESSION_KEY = json.loads(sign_bytes(VECTORS, "create_session"))["msgs"][0]["session_key"]["value"].encode()
 OWN_KEY = base64.b64encode(PUBKEY)
 
@@ -350,18 +351,22 @@ OWN_KEY = base64.b64encode(PUBKEY)
         # another name than its path's, or with coins for a pure package.
         ("addpkg", b'"path":"gno.land/r/demo/hello"', b'"path":""'),
         ("addpkg", b'"path":"gno.land/r/demo/hello"', b'"path":"hello"'),
-        ("addpkg", b'"path":"gno.land/r/demo/hello"', b'"path":"gno.land/r/demo/hello_test"'),
+        ("addpkg", HELLO, b'"name":"hello_test","path":"gno.land/r/demo/hello_test"'),
+        ("addpkg", HELLO, b'"name":"filetests","path":"gno.land/r/demo/filetests"'),
         ("addpkg", b'"path":"gno.land/r/demo/hello"', b'"path":"gno.land/r/demo/hi"'),
         ("addpkg_highlights", b'"path":"gno.land/r/demo/tipjar"', b'"path":"gno.land/p/demo/tipjar"'),
         # A file name gno refuses, names differing by case, a file type gno
         # does not store, a package with nothing to execute.
         ("addpkg", b'"name":"hello.gno"', b'"name":"Hello.gno"'),
-        ("addpkg", b'"name":"gnomod.toml"', b'"name":"HELLO.gno"'),
-        ("addpkg", b'"name":"gnomod.toml"', b'"name":"gnomod.txt"'),
+        ("addpkg", b'"name":"gnomod.toml"},', b'"name":"gnomod.toml"},{"body":"","name":"hellO.gno"},'),
+        ("addpkg", b'"name":"hello.gno"}', b'"name":"hello.gno"},{"body":"","name":"notes.txt"}'),
         ("addpkg", b'"name":"hello.gno"', b'"name":"hello.md"'),
         ("addpkg", b'"name":"hello.gno"', b'"name":"hello_test.gno"'),
-        # A script that carries a test.
-        ("run", b'"name":"main.gno"', b'"name":"main_test.gno"'),
+        # A deployment without its module file, or with the deprecated one.
+        ("addpkg", b'"name":"gnomod.toml"', b'"name":"gnomod.md"'),
+        ("addpkg", b'"files":[', b'"files":[{"body":"","name":"gno.mod"},'),
+        # A script that carries a test beside its code.
+        ("run", b'"name":"main.gno"}', b'"name":"main.gno"},{"body":"package main\\n","name":"main_test.gno"}'),
     ],
 )
 def test_sign_refuses_what_gno_refuses(backend, name, old, new):
@@ -372,6 +377,63 @@ def test_sign_refuses_what_gno_refuses(backend, name, old, new):
     with pytest.raises(ExceptionRAPDU) as e:
         client.sign_tx_no_ui(PATH, doc.replace(old, new))
     assert e.value.status == Errors.SW_TX_PARSING_FAIL
+
+
+def message_of(name: str) -> bytes:
+    """The one message of a vector."""
+    doc = sign_bytes(VECTORS, name)
+    return doc[doc.index(b'"msgs":[') + len(b'"msgs":[') : doc.index(b'],"sequence"')]
+
+
+def followed_by_a_send(name: str) -> bytes:
+    """The vector `name` with a send after its message."""
+    doc = sign_bytes(VECTORS, name)
+    end = doc.index(b'],"sequence"')
+    return doc[:end] + b"," + message_of("send") + doc[end:]
+
+
+@pytest.mark.parametrize("name", ["addpkg", "run", "create_session_run"])
+def test_sign_gated_message_before_another(backend, name):
+    """A message that needs the Packages setting needs it whatever follows it."""
+    client = GnoCommandSender(backend)
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.sign_tx_no_ui(PATH, followed_by_a_send(name))
+    assert e.value.status == Errors.SW_PACKAGE_TX_DISABLED
+
+
+def test_sign_package_before_another_with_setting(backend, packages_enabled, scenario_navigator):
+    """With the setting on, the whole transaction goes through the
+    blind-signing flow, which the warning page opens."""
+    payload = followed_by_a_send("addpkg")
+    client = GnoCommandSender(backend)
+    with client.sign_tx(PATH, payload):
+        scenario_navigator.review_approve_with_warning(do_comparison=False)
+    signature = unpack_sign_tx_response(client.get_async_response().data)
+    assert check_signature_validity(PUBKEY, signature, payload)
+
+
+def test_sign_session_before_another_with_setting(backend, packages_enabled, scenario_navigator):
+    """A session that may run code, with a send after it, is reviewed in
+    clear: no warning page precedes the review."""
+    payload = followed_by_a_send("create_session_run")
+    client = GnoCommandSender(backend)
+    with client.sign_tx(PATH, payload):
+        scenario_navigator.review_approve(do_comparison=False)
+    signature = unpack_sign_tx_response(client.get_async_response().data)
+    assert check_signature_validity(PUBKEY, signature, payload)
+
+
+def test_sign_bolos_version_query_leaves_session_open(backend, scenario_navigator):
+    """The SDK answers the BOLOS request for the app's name and version
+    itself, between two chunks, and the session goes on to gno's signature."""
+    bolos_cla, bolos_get_version = 0xB0, 0x01
+    name = "send"
+    rest = open_session_with_prefix(backend)
+    response = backend.exchange(cla=bolos_cla, ins=bolos_get_version)
+    assert b"Gno.land" in response.data
+    with backend.exchange_async(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=rest):
+        scenario_navigator.review_approve(do_comparison=False)
+    assert_signed(name, unpack_sign_tx_response(backend.last_async_response.data))
 
 
 def test_sign_run_at_another_path(backend):

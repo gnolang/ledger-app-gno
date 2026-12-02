@@ -82,7 +82,7 @@ config's `build-std` to the host build and fail.
 
 `tools/vectors` produces the vectors: 18 transactions rendered and signed by gno v1.8.0, and two
 sign-data documents that it renders itself and signs with gno, since v1.8.0 cannot render them
-(see `docs/GNO.instructions.md`). `(cd tools/vectors && go run . > ../../tests/vectors/sign_docs.json)`
+(see `docs/GNO.instructions.md`). `(cd tools/vectors && go run . > sign_docs.json.new && mv sign_docs.json.new ../../tests/vectors/sign_docs.json)`
 regenerates the file. `(cd tools/fingerprint && go test ./...)` tests the fingerprint command.
 
 #### Fuzzing
@@ -90,7 +90,8 @@ regenerates the file. `(cd tools/fingerprint && go test ./...)` tests the finger
 `fuzz/` holds [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets for the sign-doc parser
 (checked against a Go-style JSON re-encoder and for chunking-independent results), the DER signature
 conversion and the package source scanner. They run in CI through ClusterFuzzLite. To run one
-locally (needs rustup, a nightly toolchain and `cargo install cargo-fuzz`):
+locally (needs rustup, a nightly toolchain, `cargo install cargo-fuzz` and Python 3, which
+writes the seed corpus):
 
 ```shell
 ./fuzz/run.sh fuzz_parser 300        # target, seconds; also fuzz_der, fuzz_source
@@ -147,8 +148,9 @@ this way. [`tools/get_target_id.py`](tools/get_target_id.py) prints an ELF's tar
 The script first deletes any installed "Gno.land" app, then loads the new one. If the device is
 unplugged in between, the old app is gone: reconnect and run the script again.
 
-The functional tests expect the Speculos seed, so on a real device only the tests that derive
-nothing from it pass unchanged.
+The functional tests expect the Speculos seed: on a real device, with another seed, the tests
+that compare a key, an address, a signature or a screen fail. Those that only expect a refusal
+still pass.
 
 #### For end users: standalone installer
 

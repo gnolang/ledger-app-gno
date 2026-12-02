@@ -10,6 +10,7 @@
 use alloc::vec::Vec;
 
 use super::encoding::{self, ADDRESS_LEN};
+use super::rules;
 
 pub const MAX_IMPORTS: usize = 16;
 pub const MAX_IMPORT_LEN: usize = 128;
@@ -62,7 +63,7 @@ impl Findings {
 /// Whether the chain compiles and runs a package file. Test files are stored
 /// but never executed, so their contents cannot move funds.
 pub fn executes(name: &[u8]) -> bool {
-    name.ends_with(b".gno") && !name.ends_with(b"_test.gno") && !name.ends_with(b"_filetest.gno")
+    rules::is_executed_file(name)
 }
 
 #[derive(Clone, Copy, PartialEq)]

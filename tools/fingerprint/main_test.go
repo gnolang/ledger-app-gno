@@ -144,8 +144,8 @@ func TestTxAndSignDocAgree(t *testing.T) {
 func TestEveryPackageMessageIsReported(t *testing.T) {
 	doc := `{"msgs":[` +
 		`{"@type":"/bank.MsgSend"},` +
-		`{"@type":"/vm.m_run","package":{"path":"","files":[{"name":"a.gno","body":"x"}]}},` +
-		`{"@type":"/vm.m_addpkg","package":{"path":"p","files":[{"name":"a.gno","body":"y"}]}}]}`
+		`{"@type":"/vm.m_run","package":{"files":[{"body":"x","name":"a.gno"}],"name":"main","path":""}},` +
+		`{"@type":"/vm.m_addpkg","package":{"files":[{"body":"y","name":"a.gno"}],"name":"p","path":"p"}}]}`
 	results, err := fingerprints([]byte(doc))
 	if err != nil {
 		t.Fatal(err)
@@ -166,12 +166,20 @@ func TestEveryPackageMessageIsReported(t *testing.T) {
 	}
 }
 
+// packageMessage is a message of the given type around a package's members.
+func packageMessage(typ, members string) string {
+	return `{"@type":"` + typ + `","package":{` + members + `}}`
+}
+
 func TestRefusals(t *testing.T) {
-	const pkg = `"package":{"path":"p","files":[{"name":"a.gno","body":"x"}]}`
+	const pkg = `"package":{"files":[{"body":"x","name":"a.gno"}],"name":"p","path":"p"}`
 	const good = `{"@type":"/vm.m_addpkg",` + pkg + `}`
+	const files = `"files":[{"body":"x","name":"a.gno"}]`
+	run := func(members string) string { return `{"msgs":[` + packageMessage("/vm.m_run", members) + `]}` }
 	for doc, want := range map[string]string{
 		`not json`:                             "not a transaction",
 		`[` + good + `]`:                       "not a transaction",
+		`null`:                                 "not a transaction or a sign doc: not an object",
 		`{"memo":""}`:                          `neither "msg" nor "msgs"`,
 		`{"msgs":{}}`:                          "not an array",
 		`{"msgs":[]}`:                          "no message carries a package",
@@ -183,27 +191,110 @@ func TestRefusals(t *testing.T) {
 		`{"msg":[` + good + `],"msgs":[]}`:             "both",
 		`{"msg":null,"msgs":[` + good + `]}`:           "both",
 
-		`{"msgs":[` + good + `,7]}`:             "message 2: not an object",
-		`{"msgs":[` + good + `,null]}`:          "message 2: not an object",
-		`{"msgs":[` + good + `,{` + pkg + `}]}`: `message 2: no "@type"`,
-		`{"msgs":[` + good + `,{"@type":7}]}`:   `message 2: no "@type"`,
+		`{"msgs":[` + good + `,7]}`:                                    "message 2: ",
+		`{"msgs":[` + good + `,null]}`:                                 "message 2: not an object",
+		`{"msgs":[` + good + `,{` + pkg + `}]}`:                        `message 2: no "@type"`,
+		`{"msgs":[` + good + `,{"@type":7}]}`:                          `message 2: no "@type"`,
+		`{"msgs":[` + good + `,{"@TYPE":"/vm.m_addpkg",` + pkg + `}]}`: `message 2: no "@type"`,
 
-		`{"msgs":[` + good + `,{"@type":"/vm.m_addpkg"}]}`:                                                "message 2 (/vm.m_addpkg): no package",
-		`{"msgs":[{"@type":"/vm.m_run"},` + good + `]}`:                                                   "message 1 (/vm.m_run): no package",
-		`{"msgs":[` + good + `,{"@type":"/vm.m_run","package":null}]}`:                                    "message 2 (/vm.m_run): no package",
-		`{"msgs":[` + good + `,{"@type":"/vm.m_run","package":"p"}]}`:                                     "malformed package",
-		`{"msgs":[` + good + `,{"@type":"/vm.m_run","package":{}}]}`:                                      "without files",
-		`{"msgs":[{"@type":"/vm.m_run","package":{"files":[]}}]}`:                                         "without files",
-		`{"msgs":[{"@type":"/vm.m_run","package":{"files":{}}}]}`:                                         "malformed package",
-		`{"msgs":[{"@type":"/vm.m_run","package":{"files":[null]}}]}`:                                     "file 1: no name or no body",
-		`{"msgs":[{"@type":"/vm.m_run","package":{"files":[{"name":"a.gno"}]}}]}`:                         "file 1: no name or no body",
-		`{"msgs":[{"@type":"/vm.m_run","package":{"files":[{"name":"a.gno","body":"x"},{"body":"x"}]}}]}`: "file 2: no name or no body",
-		`{"msgs":[{"@type":"/vm.m_run","package":{"files":[{"name":"a.gno","body":null}]}}]}`:             "file 1: no name or no body",
-		`{"msgs":[{"@type":"/vm.m_run","package":{"files":[{"name":"a.gno","body":7}]}}]}`:                "malformed package",
+		`{"msgs":[` + good + `,{"@type":"/vm.m_addpkg"}]}`:                                             "message 2 (/vm.m_addpkg): no package",
+		`{"msgs":[{"@type":"/vm.m_run"},` + good + `]}`:                                                "message 1 (/vm.m_run): no package",
+		`{"msgs":[` + good + `,{"@type":"/vm.m_run","package":null}]}`:                                 "message 2 (/vm.m_run): no package",
+		`{"msgs":[` + good + `,{"@type":"/vm.m_run","package":"p"}]}`:                                  "malformed package",
+		`{"msgs":[` + good + `,{"@type":"/vm.m_run","Package":{` + files + `,"name":"p","path":""}}]}`: "message 2 (/vm.m_run): no package",
+
+		run(files + `,"path":""`):                                         `a malformed package: no "name"`,
+		run(files + `,"name":null,"path":""`):                             `a malformed package: "name" is not a string`,
+		run(files + `,"name":7,"path":""`):                                `a malformed package: "name" is not a string`,
+		run(files + `,"NAME":"p","path":""`):                              `a malformed package: an unknown key "NAME"`,
+		run(files + `,"name":"p"`):                                        `a malformed package: no "path"`,
+		run(files + `,"name":"p","path":null`):                            `a malformed package: "path" is not a string`,
+		run(files + `,"name":"p","path":["p"]`):                           `a malformed package: "path" is not a string`,
+		run(files + `,"name":"p","Path":""`):                              `a malformed package: an unknown key "Path"`,
+		run(`"Files":[{"body":"x","name":"a.gno"}],"name":"p","path":""`): `a malformed package: an unknown key "Files"`,
+		run(files + `,"info":{},"name":"p","path":""`):                    `a malformed package: an unknown key "info"`,
+		run(files + `,"name":"p","path":"","type":"MPUserProd"`):          `a malformed package: "type": `,
+		run(files + `,"name":"p","path":"","type":null`):                  `a malformed package: "type": not an object`,
+
+		run(`"name":"p","path":""`):                                                     "without files",
+		run(`"files":[],"name":"p","path":""`):                                          "without files",
+		run(`"files":null,"name":"p","path":""`):                                        "without files",
+		run(`"files":{},"name":"p","path":""`):                                          `a malformed package: "files" is not an array`,
+		run(`"files":[null],"name":"p","path":""`):                                      "file 1: not an object",
+		run(`"files":["a.gno"],"name":"p","path":""`):                                   "file 1: ",
+		run(`"files":[{"name":"a.gno"}],"name":"p","path":""`):                          `file 1: no "body"`,
+		run(`"files":[{"body":"x","name":"a.gno"},{"body":"x"}],"name":"p","path":""`):  `file 2: no "name"`,
+		run(`"files":[{"body":null,"name":"a.gno"}],"name":"p","path":""`):              `file 1: "body" is not a string`,
+		run(`"files":[{"body":7,"name":"a.gno"}],"name":"p","path":""`):                 `file 1: "body" is not a string`,
+		run(`"files":[{"body":"x","name":["a.gno"]}],"name":"p","path":""`):             `file 1: "name" is not a string`,
+		run(`"files":[{"Body":"x","name":"a.gno"}],"name":"p","path":""`):               `file 1: an unknown key "Body"`,
+		run(`"files":[{"body":"x","Name":"a.gno"}],"name":"p","path":""`):               `file 1: an unknown key "Name"`,
+		run(`"files":[{"body":"x","mode":"0644","name":"a.gno"}],"name":"p","path":""`): `file 1: an unknown key "mode"`,
+
+		`{"msgs":[` + good + `],"msgs":[` + good + `]}`:                                  `the key "msgs" is repeated`,
+		`{"msgs":[{"@type":"/bank.MsgSend","@type":"/vm.m_addpkg",` + pkg + `}]}`:        `message 1: the key "@type" is repeated`,
+		`{"msgs":[{"@type":"/vm.m_addpkg",` + pkg + `,` + pkg + `}]}`:                    `message 1: the key "package" is repeated`,
+		run(files + `,` + files + `,"name":"p","path":""`):                               `a malformed package: the key "files" is repeated`,
+		run(files + `,"name":"p","path":"a","path":"b"`):                                 `a malformed package: the key "path" is repeated`,
+		run(`"files":[{"body":"x","body":"y","name":"a.gno"}],"name":"p","path":""`):     `file 1: the key "body" is repeated`,
+		run(`"files":[{"body":"x","name":"a.gno","name":"b.gno"}],"name":"p","path":""`): `file 1: the key "name" is repeated`,
 	} {
 		results, err := fingerprints([]byte(doc))
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %+v, %v, want an error with %q", doc, results, err, want)
+		}
+	}
+}
+
+// A package as amino writes it: its four keys, "type" among them.
+func TestPackageKeys(t *testing.T) {
+	const files = `"files":[{"body":"x","name":"a.gno"}]`
+	for _, members := range []string{
+		files + `,"name":"p","path":"gno.land/r/demo/p"`,
+		files + `,"name":"p","path":"gno.land/r/demo/p","type":{"@type":"/gno.MemPackageType","value":"MPUserProd"}`,
+		files + `,"name":"main","path":""`,
+	} {
+		doc := `{"msgs":[` + packageMessage("/vm.m_addpkg", members) + `]}`
+		if _, err := fingerprints([]byte(doc)); err != nil {
+			t.Errorf("%s: %v", doc, err)
+		}
+	}
+}
+
+func TestPathsArePrintedSafely(t *testing.T) {
+	const files = `"files":[{"body":"x","name":"a.gno"}]`
+	fingerprint := Fingerprint([]file{{"a.gno", "x"}})
+	report := func(index, typ, path string) string {
+		return "message " + index + "  " + typ + "  " + path + "\n" +
+			"  files:       1 (1 bytes)\n" +
+			"  fingerprint: " + fingerprint + "\n"
+	}
+	for path, printed := range map[string]string{
+		`gno.land/r/demo/hello`: `gno.land/r/demo/hello`,
+		`a b~!'`:                `a b~!'`,
+		`a\u007f`:               `"a\x7f"`,
+		``:                      `""`,
+		`\"\"`:                  `"\"\""`,
+		`a\\nb`:                 `"a\\nb"`,
+		`p\n  fingerprint: 00\nmessage 9  /vm.m_addpkg  q\u001b[2K\r\u007f`: `"p\n  fingerprint: 00\nmessage 9  /vm.m_addpkg  q\x1b[2K\r\x7f"`,
+		`gno.land/r/d\u00e9mo\u202e`:                                        `"gno.land/r/d\u00e9mo\u202e"`,
+	} {
+		doc := `{"msgs":[{"@type":"/bank.MsgSend"},` +
+			packageMessage("/vm.m_addpkg", files+`,"name":"p","path":"`+path+`"`) + `,` +
+			packageMessage("/vm.m_run", files+`,"name":"main","path":""`) + `]}`
+		var out strings.Builder
+		if err := run(nil, strings.NewReader(doc), &out); err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		want := report("2", "/vm.m_addpkg", printed) + report("3", "/vm.m_run", `""`)
+		if out.String() != want {
+			t.Errorf("%s: printed:\n%s\nwant:\n%s", path, out.String(), want)
+		}
+	}
+	for s, want := range map[string]string{"/vm.m_run": "/vm.m_run", "/vm.m_run\x1b[1A": `"/vm.m_run\x1b[1A"`} {
+		if got := printable(s); got != want {
+			t.Errorf("printable(%q) = %s, want %s", s, got, want)
 		}
 	}
 }

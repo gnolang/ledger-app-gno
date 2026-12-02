@@ -27,7 +27,8 @@ three numbers from 0 to 255 and no suffix, since `GET_VERSION` reports one byte 
   its `send` as "Send to self" and its path as assigned by the chain.
 - `tools/fingerprint`, a host command that prints the same fingerprint from a transaction file.
 - `/vm.m_run`'s `max_send` (gno v1.8.0), the cap on the coins a script may send out of the account,
-  is accepted and shown; a run without one shows that it cannot send coins.
+  is accepted and shown; a run without one shows that it cannot send coins, which is what a
+  live chain enforces.
 - The first two fields of every transaction review are the sequence and the signing account's
   address.
 - Sessions allowed `vm/run` or `*` are warned about and need the "Packages" setting. A session's
@@ -45,15 +46,18 @@ three numbers from 0 to 255 and no suffix, since `GET_VERSION` reports one byte 
   no fee, a chain ID over 50 bytes, a send to the zero address, a call to a path that is not a
   realm or to a name that is not an identifier, an approval without a package, a session without
   1 to 8 valid allow-paths, with a period over 30 days or with the account's own key, and a
-  package whose name, path or file names gno refuses, that has no file to execute, or that sends
-  coins to a pure package. Two checks are applied in part: a function name's non-ASCII
+  package whose name, path or file names gno refuses, that has no file to execute, that is
+  deployed without a `gnomod.toml` of at most 4096 bytes, or that sends coins to a pure package. Two checks are applied in part: a function name's non-ASCII
   characters are not classified, and a session key is not checked to be a point of the curve.
+- A space the screen would not let the user count, at either end of a value or after another
+  space, is shown as `\x20`, so no two values display alike.
 - `max_deposit` must be empty (chain default) or a single `ugnot` coin. This is the device's rule,
   narrower than gno's, so that the cap shown is the one the chain applies.
 - Review text whose length the payload sets is charged against its budget before it is rendered
   or stored, so hostile payloads are refused instead of exhausting the heap.
-- A signing session closes on any command the app refuses and on any other instruction. A chunk
-  is at most 255 bytes.
+- A signing session closes on any command the app refuses and on any other instruction. The one
+  exception is the busy answer during "Show address", which processes nothing and leaves a
+  session as it is. A chunk is at most 255 bytes.
 - A sign-data document is signed only in gno's exact form: fixed zero account number, sequence and
   gas, no fee, an empty memo, an origin in the spelling gno accepts, a name for purpose, and text
   without control characters other than the line feed. It is never accepted alongside a

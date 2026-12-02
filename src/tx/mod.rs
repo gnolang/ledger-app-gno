@@ -180,6 +180,10 @@ struct PackageState<H: Hashes> {
     bytes: u64,
     /// A file the chain executes was seen.
     executes: bool,
+    /// The package's module file was seen.
+    has_module: bool,
+    /// The deprecated module file was seen, over the size gno parses.
+    old_module_oversized: bool,
 }
 
 pub struct Parser<H: Hashes> {
@@ -768,6 +772,21 @@ impl<H: Hashes> Parser<H> {
             return Err(Error::ValueTooLong);
         }
         pkg.executes |= counts;
+        // gno parses a module file of limited size, and refuses a deployment
+        // that still has the deprecated one. It reads the deprecated one only
+        // in a package without the other, which is known when the package ends.
+        let oversized = pkg.body_len > rules::MAX_MODULE_LEN;
+        if name == rules::OLD_MODULE_FILE {
+            if self.message.kind == Some(MessageKind::AddPackage) {
+                return Err(Error::InvalidValue);
+            }
+            pkg.old_module_oversized = oversized;
+        } else if name == rules::MODULE_FILE {
+            if oversized {
+                return Err(Error::InvalidValue);
+            }
+            pkg.has_module = true;
+        }
         let mut cost = 0;
         if counts {
             let mut room = source::MAX_IMPORTS - pkg.found.imports.len();
@@ -908,7 +927,8 @@ impl<H: Hashes> Parser<H> {
             if self.chain_id_len > rules::MAX_CHAIN_ID_LEN {
                 return Err(Error::InvalidValue);
             }
-            // tm2's Tx.ValidateBasic refuses a transaction without a fee coin.
+            // tm2 writes a zero fee without its denomination, and the fee a
+            // node then decodes fails Tx.ValidateBasic.
             if self.fee.is_empty() {
                 return Err(Error::InvalidCoins);
             }
@@ -1026,8 +1046,13 @@ impl<H: Hashes> Parser<H> {
     fn end_package(&mut self) -> Result<(), Error> {
         use schema::rank;
         let pkg = self.package.take().ok_or(Error::Syntax)?;
-        // gno refuses a package with no file to execute.
-        if !pkg.executes {
+        // gno refuses a package with no file to execute, and a deployment
+        // without its module file.
+        let deployment = self.message.kind == Some(MessageKind::AddPackage);
+        if !pkg.executes || (deployment && !pkg.has_module) {
+            return Err(Error::InvalidValue);
+        }
+        if pkg.old_module_oversized && !pkg.has_module {
             return Err(Error::InvalidValue);
         }
         self.push_findings(&pkg.found)?;
@@ -1095,6 +1120,8 @@ impl<H: Hashes> Sink for Parser<H> {
                 files: 0,
                 bytes: 0,
                 executes: false,
+                has_module: false,
+                old_module_oversized: false,
             });
         }
         self.push_frame(Frame::Object {

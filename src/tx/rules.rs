@@ -21,6 +21,11 @@ pub const MAX_GAS: u64 = (1 << 60) - 1;
 pub const MAX_CHAIN_ID_LEN: usize = 50;
 /// `tm2/pkg/std/account.go`: `MaxAllowPathsPerSession`.
 pub const MAX_ALLOW_PATHS: usize = 8;
+/// `gnovm/pkg/gnomod/parse.go`: `maxFileSize`, of a package's module file.
+pub const MAX_MODULE_LEN: u64 = 4 << 10;
+/// The module file of a package, and the deprecated one gno still reads.
+pub const MODULE_FILE: &[u8] = b"gnomod.toml";
+pub const OLD_MODULE_FILE: &[u8] = b"gno.mod";
 /// `tm2/pkg/std/account.go`: `MaxSpendPeriod`, 30 days in seconds.
 pub const MAX_SPEND_PERIOD: u64 = 30 * 24 * 60 * 60;
 
@@ -83,6 +88,11 @@ fn is_package_file(name: &[u8]) -> bool {
 /// The test files of a package, which gno stores and never executes.
 pub fn is_test_file(name: &[u8]) -> bool {
     name.ends_with(b"_test.gno") || name.ends_with(b"_filetest.gno")
+}
+
+/// The files of a package the chain compiles and runs.
+pub fn is_executed_file(name: &[u8]) -> bool {
+    name.ends_with(b".gno") && !is_test_file(name)
 }
 
 /// `rePkgName` of `gnovm/pkg/gnolang/nodes.go`, `[a-z][a-z0-9_]+`, which is
@@ -212,12 +222,14 @@ pub fn check_realm_path(path: &[u8]) -> Result<(), Error> {
 
 /// Where `m_addpkg` may deploy, as the VM keeper's `AddPackage` checks it: a
 /// realm path or a pure package path that does not end in `_test` or
-/// `_filetest`. Returns whether it is a realm's.
+/// `_filetest`, nor in the element `filetests`, which `MemPackageType.Validate`
+/// reserves. Returns whether it is a realm's.
 pub fn check_deploy_path(path: &[u8]) -> Result<bool, Error> {
     check_package_path(path)?;
     let (letter, _) = user_path(path).ok_or(Error::InvalidValue)?;
     check(letter == b'r' || letter == b'p')?;
     check(!path.ends_with(b"_test") && !path.ends_with(b"_filetest"))?;
+    check(!path.ends_with(b"/filetests"))?;
     Ok(letter == b'r')
 }
 

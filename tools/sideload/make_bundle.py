@@ -10,6 +10,8 @@ describing each of them, so the installer never has to parse an ELF or rebuild l
 import argparse
 import hashlib
 import json
+import os
+import re
 import shutil
 import sys
 import tempfile
@@ -21,8 +23,14 @@ try:
 except ModuleNotFoundError as e:
     raise SystemExit("Missing dependency 'pyelftools'. Install it with: python3 -m pip install pyelftools") from e
 
+from apdu_script import ScriptError, parse_install_script
+
 MANIFEST_NAME = "manifest.json"
 MANIFEST_SCHEMA = 1
+MANIFEST_KEYS = {"schema", "app_name", "app_version", "source", "apps"}
+ENTRY_KEYS = {"device", "target_id", "api_level", "sdk_version", "app_hash", "apdu_file", "apdu_sha256"}
+# The app hash `cargo ledger build` writes, which the device shows during the installation.
+APP_HASH = re.compile(r"[0-9a-f]{64}")
 METADATA_SECTIONS = ("target", "target_id", "app_name", "app_version", "api_level", "sdk_version")
 # The Nano X OS rejects apps loaded outside Ledger Live.
 SIDELOAD_UNSUPPORTED_TARGETS = {"nanox"}
@@ -74,40 +82,79 @@ def check_target(device: str, target_id: str) -> None:
         raise SystemExit(f"Unsupported target {device} ({target_id}). Supported targets: {supported}")
 
 
+def is_bundle(directory: Path) -> bool:
+    """Tell whether `directory` holds a manifest of this tool and the scripts it names, and nothing else."""
+    manifest_path = directory / MANIFEST_NAME
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_bytes())
+    except ValueError:
+        return False
+    if not isinstance(manifest, dict) or manifest.keys() != MANIFEST_KEYS or manifest["schema"] != MANIFEST_SCHEMA:
+        return False
+    entries = manifest["apps"]
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) and entry.keys() == ENTRY_KEYS for entry in entries):
+        return False
+    expected = {MANIFEST_NAME} | {entry["apdu_file"] for entry in entries if isinstance(entry["apdu_file"], str)}
+    content = list(directory.iterdir())
+    return {path.name for path in content} == expected and all(path.is_file() and not path.is_symlink() for path in content)
+
+
 def replace_bundle(out_dir: Path, files: dict[str, bytes]) -> None:
     """Write `files` as the whole content of `out_dir`, leaving an existing bundle untouched on failure."""
-    out_dir = out_dir.resolve()
+    # Not `resolve()`, which would follow a symlink given as the output.
+    out_dir = Path(os.path.abspath(out_dir))
+    if out_dir.is_symlink():
+        raise SystemExit(f"Refusing to replace {out_dir}: it is a symbolic link")
     if out_dir.exists():
-        is_bundle = out_dir.is_dir() and ((out_dir / MANIFEST_NAME).is_file() or not any(out_dir.iterdir()))
-        if not is_bundle:
-            raise SystemExit(f"Refusing to replace {out_dir}: it is neither a bundle nor an empty directory")
+        if not out_dir.is_dir() or (any(out_dir.iterdir()) and not is_bundle(out_dir)):
+            raise SystemExit(
+                f"Refusing to replace {out_dir}: it is neither an empty directory nor a bundle holding only its own files"
+            )
 
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     work_dir = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.", dir=out_dir.parent))
+    previous = work_dir / "old"
+    moved_aside = False
+    installed = False
     try:
         staged = work_dir / "new"
         staged.mkdir()
         for name, content in files.items():
             (staged / name).write_bytes(content)
 
-        previous = work_dir / "old"
-        had_previous = out_dir.exists()
-        if had_previous:
+        if out_dir.exists():
+            moved_aside = True
             out_dir.rename(previous)
-        try:
-            staged.rename(out_dir)
-        except OSError:
-            if had_previous:
-                previous.rename(out_dir)
-            raise
+            # The directory may have changed since it was checked.
+            if any(previous.iterdir()) and not is_bundle(previous):
+                raise SystemExit(f"Refusing to replace {out_dir}: its content changed while the bundle was built")
+        staged.rename(out_dir)
+        installed = True
     finally:
+        if moved_aside and not installed and previous.exists():
+            # A failed restoration leaves the work directory in place: it holds the only copy.
+            try:
+                previous.rename(out_dir)
+            except BaseException:
+                print(f"The previous bundle was not restored. It is in {previous}: move it back to {out_dir}", file=sys.stderr)
+                raise
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) -> dict:
-    apps = find_apps(target_dir)
-    if not apps:
+    found = find_apps(target_dir)
+    if not found:
         raise SystemExit(f"No Ledger app ELF found under {target_dir}/<device>/release/")
+    apps = []
+    for elf_path, metadata in found:
+        if metadata["target"] in SIDELOAD_UNSUPPORTED_TARGETS:
+            print(f"  - {metadata['target']:<10} skipped: sideloading is not supported on this device")
+        else:
+            apps.append((elf_path, metadata))
+    if not apps:
+        raise SystemExit("No sideloadable device in the build outputs")
 
     names = {(m["app_name"], m["app_version"]) for _, m in apps}
     if len(names) != 1:
@@ -118,9 +165,6 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
     files: dict[str, bytes] = {}
     for elf_path, metadata in apps:
         device = metadata["target"]
-        if device in SIDELOAD_UNSUPPORTED_TARGETS:
-            print(f"  - {device:<10} skipped: sideloading is not supported on this device")
-            continue
         check_target(device, metadata["target_id"])
         apdu_src = elf_path.with_suffix(".apdu")
         hash_src = elf_path.with_suffix(".sha256")
@@ -132,21 +176,26 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
         if apdu_name in files:
             raise SystemExit(f"Two builds of {device} under {target_dir}: keep one")
         files[apdu_name] = apdu_src.read_bytes()
+        try:
+            parse_install_script(files[apdu_name], app_name)
+        except ScriptError as e:
+            raise SystemExit(f"{apdu_src} is not a complete install script: {e}") from None
+        app_hash = hash_src.read_text().strip()
+        if not APP_HASH.fullmatch(app_hash):
+            raise SystemExit(f"{hash_src} does not hold a SHA-256 in lowercase hexadecimal")
         entries.append(
             {
                 "device": device,
                 "target_id": metadata["target_id"],
                 "api_level": metadata["api_level"],
                 "sdk_version": metadata["sdk_version"],
-                "app_hash": hash_src.read_text().strip(),
+                "app_hash": app_hash,
                 "apdu_file": apdu_name,
                 "apdu_sha256": hashlib.sha256(files[apdu_name]).hexdigest(),
             }
         )
         print(f"  + {device:<10} target_id={metadata['target_id']} api_level={metadata['api_level']}")
 
-    if not entries:
-        raise SystemExit("No sideloadable device in the build outputs")
     if source.get("official"):
         missing = sorted(SIDELOAD_TARGETS.keys() - {entry["device"] for entry in entries})
         if missing:

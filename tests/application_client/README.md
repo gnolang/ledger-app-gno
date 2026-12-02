@@ -17,7 +17,7 @@ It is intentionally lightweight, focusing on what is strictly necessary to write
 
 The `application_client` package contains:
 
-- `gno_command_sender.py` — APDU encoding and transmission, and every status word of `docs/APDU.md`
+- `gno_command_sender.py` — APDU encoding and transmission, and every status word of the app's table in `docs/APDU.md`. Statuses of the SDK or the operating system, such as `0x5515` on a locked device, are not in it
 - `gno_response_unpacker.py` — Functions to decode responses from the app
 - `navigation.py` — Device navigation shared by tests, such as toggling settings
 - `utils.py` — Loading of the test vectors (`tests/vectors/sign_docs.json`, written by `tools/vectors`), and tm2 signature verification
