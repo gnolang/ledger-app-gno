@@ -1,6 +1,5 @@
 use core::ffi::CStr;
 use ledger_device_sdk::nvm::*;
-use ledger_device_sdk::NVMData;
 
 /// Index of the switch allowing transactions that carry source code
 /// (`m_addpkg`, `m_run`), which cannot be reviewed on the device. NVM starts
@@ -9,11 +8,11 @@ pub const SETTING_PACKAGE_TX: usize = 0;
 
 pub const SETTINGS_STRINGS: [[&CStr; 2]; 1] = [[c"Packages", c"Allow deploying and running code"]];
 
-// This is necessary to store the object in NVM and not in RAM
 const SETTINGS_SIZE: usize = 10;
-#[link_section = ".nvm_data"]
-static mut DATA: NVMData<AtomicStorage<[u8; SETTINGS_SIZE]>> =
-    NVMData::new(AtomicStorage::new(&[0u8; SETTINGS_SIZE]));
+// Places the settings in NVM and not in RAM.
+ledger_device_sdk::nvm_data! {
+    static mut DATA: AtomicStorage<[u8; SETTINGS_SIZE]> = AtomicStorage::new(&[0u8; SETTINGS_SIZE]);
+}
 
 #[derive(Clone, Copy)]
 pub struct Settings;
