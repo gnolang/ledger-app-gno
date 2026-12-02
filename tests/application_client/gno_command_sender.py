@@ -30,13 +30,21 @@ class P2(IntEnum):
 
 
 class Errors(IntEnum):
+    """Every status word of docs/APDU.md; test_status_words.py keeps the
+    two and `AppSW` in src/main.rs in step."""
+
+    SW_OK = 0x9000
     SW_COMMAND_NOT_ACCEPTED = 0x6901
     SW_DENY = 0x6985
     SW_WRONG_P1P2 = 0x6A86
     SW_INS_NOT_SUPPORTED = 0x6D00
     SW_CLA_NOT_SUPPORTED = 0x6E00
     SW_WRONG_APDU_LENGTH = 0x6E03
+    SW_COMM_ERROR = 0x6F00
+    SW_ADDR_DISPLAY_FAIL = 0xB002
     SW_TX_PARSING_FAIL = 0xB005
+    SW_TX_SIGN_FAIL = 0xB008
+    SW_KEY_DERIVE_FAIL = 0xB009
     SW_INVALID_PATH = 0xB00B
     SW_TX_NO_SESSION = 0xB00C
     SW_TX_WRONG_SIGNER = 0xB00D
@@ -45,7 +53,9 @@ class Errors(IntEnum):
 
 
 def split_message(message: bytes, max_size: int) -> list[bytes]:
-    return [message[x : x + max_size] for x in range(0, len(message), max_size)]
+    """Splits a payload into chunks. An empty payload is one empty chunk, so
+    that a session opened for it is always closed by a last chunk."""
+    return [message[x : x + max_size] for x in range(0, len(message), max_size)] or [b""]
 
 
 class GnoCommandSender:

@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Ledger AI instructions submodule
 
 Generic, cross-repo Ledger embedded-app rules live in the `ledger-app-ai-instructions` submodule
-(top-level directory), imported via the `@ledger-app-ai-instructions/CLAUDE.md` line above. It carries
+(top-level directory), imported via the `@ledger-app-ai-instructions/CLAUDE.md` line below. It carries
 `EMBEDDED.instructions.md`, `RUST.instructions.md`, `C.instructions.md`, `TEST.instructions.md`, and
 `REVIEW.instructions.md`. `.github/instructions` is a symlink into `ledger-app-ai-instructions/instructions`
 so GitHub Copilot picks up the same files. Run `git submodule update --init` after cloning, or both the
@@ -29,30 +29,37 @@ Ledger hardware-wallet application for gno.land, named "Gno.land" on the device,
 
 ### Layout
 
-- `src/main.rs` — `Instruction` parsing and `AppSW` status words. **All APDU parameter validation lives in `Instruction::try_from`, not in the handlers.**
-- `src/handlers/` — one handler per instruction, returning `Result<CommandResponse, AppSW>`.
+- `src/main.rs` — the command loop, `Instruction` parsing and `AppSW` status words. **CLA, INS, P1 and P2 are validated in `Instruction::try_from`**; a command's data is validated where it is read: `Bip32Path::try_from` in `src/bip32.rs` for a path, the handlers for an unexpected or oversized data field, and `src/tx` for a payload. `GET_APP_NAME` is answered inline in `handle_apdu`.
+- `src/handlers/` — a handler each for `GET_VERSION`, `GET_PUBLIC_KEY` and `SIGN_TX`, returning `Result<CommandResponse, AppSW>`.
 - `src/tx/` — the sign-doc parser. **No SDK dependency**: hashing comes in through the `Hashes` trait, so `host-tests` compiles the same files for the host. Keep it that way.
   - `json.rs` — streaming lexer for the strict JSON subset amino emits (no whitespace, numbers or literals).
   - `schema.rs` — every accepted key, in amino's sorted order, with its review label and rank.
   - `mod.rs` — `Parser`: walks the schema, validates values, collects review fields, computes package fingerprints.
   - `encoding.rs` — bech32, base64, canonical decimals, GNOT amounts, UTC dates, escaping for display.
+  - `rules.rs` — the stateless checks gno makes before executing a message: names and paths of packages and files, realm paths, session allow-paths, and gno's limits.
   - `signdata.rs` — the text, origin and purpose rules of a sign-data document (off-chain proof), as gno's `std.SignDataPayload` enforces them.
   - `source.rs` — single-pass Go tokenizer that pulls import paths and literal `g1` addresses out of package source for the review.
-- `src/crypto.rs` — key derivation, `g1` addresses, and the conversion from SDK DER signatures to tm2's 64-byte low-S form.
+- `src/crypto.rs` — key derivation, `g1` addresses and signing. `src/sig.rs` converts the SDK's DER signatures to tm2's 64-byte low-S form; it has no SDK dependency either, and `host-tests` tests it.
 - `src/bip32.rs` — accepts only `m/44'/118'/a'/0/i`, in a fixed array; `address` builds the path "Show address" shows from a typed account and index.
 - `src/app_ui/` — NBGL screens; `src/settings.rs` — the NVM-backed "Packages" switch.
 
 ### Signing flow
 
-`SIGN_TX` signs a transaction's sign doc or a sign-data document (an off-chain proof of address control); the parser tells them apart by the message (`"@type"` or `"type":"sign/MsgSignData"`) and sets `Review::off_chain`, which makes the review and its status page a message's. It opens a session with the path chunk. Each following chunk goes to a running SHA-256 and to `Parser::feed`, so the payload is never buffered. The last chunk triggers `Parser::finish`, the package-setting gate, the review and the signature. Any error drops the session (`TxContext.session` is taken, not borrowed), so a half-fed parser can never be resumed.
+`SIGN_TX` signs a transaction's sign doc or a sign-data document (an off-chain proof of address control); the parser tells them apart by the message (`"@type"` or `"type":"sign/MsgSignData"`) and sets `Review::off_chain`, which makes the review and its status page a message's. It opens a session with the path chunk. Each following chunk goes to a running SHA-256 and to `Parser::feed`, so the payload is never buffered. The last chunk triggers `Parser::finish`, the package-setting gate, the review and the signature. Any error the handler returns drops the session (`TxContext.session` is taken, not borrowed), so a half-fed parser can never be resumed. Commands the SDK answers itself never reach the handler and leave the session as it is (`docs/APDU.md`, "When a session closes").
 
-To support a new message type, add its schema to `src/tx/schema.rs`, a case in `tools/vectors/main.go`, and expectations in `host-tests/tests/parser.rs` and `tests/standalone/test_sign_cmd.py`.
+To support a new message type:
+
+1. Add its schema to `src/tx/schema.rs`, its review fields and any gate (`Review::blind`, `Review::runs_code`) to `src/tx/mod.rs`, and gno's stateless checks of it to `src/tx/rules.rs`.
+2. Add a case to `tools/vectors/main.go` and regenerate `tests/vectors/sign_docs.json` (and `tests/vectors/fingerprints.json` if it carries a package).
+3. Add expectations to `host-tests/tests/` and to `tests/standalone/test_sign_cmd.py`, and create its reference screens with `pytest --golden_run -k <test>` on every device.
+4. Describe it in `docs/GNO.instructions.md`, with its screens.
 
 ### UI (NBGL)
 
 - Home + settings: `show_home()` in `src/app_ui/menu.rs`, re-shown after each flow. It calls `nbgl_useCaseHomeAndSettings` directly with descriptors in static variables, because the SDK's `NbglHomeAndSettings` passes the action button's descriptor from its stack and Nano NBGL keeps that pointer.
 - "Show address" (`src/app_ui/show_address.rs`) starts from the home screen's button, inside `Comm::next_command`, so it chains NBGL's asynchronous use cases (keypad, address review, status) instead of the SDK's blocking screens, which need the `Comm`.
-- After each command, `show_status_and_home_if_needed` in `src/main.rs` shows the NBGL success/failure page and returns home.
+- While "Show address" is on screen (`show_address::active`), the command loop answers every command `AppSW::Busy`.
+- After a command that showed a review (`GET_PUBLIC_KEY` with confirmation, or the last `SIGN_TX` chunk), `show_status_and_home_if_needed` in `src/main.rs` shows the NBGL success or failure page and returns home. A payload refused for the Packages setting shows its own message and returns home. Other commands show nothing.
 - Icons are derived from the gnolang GitHub avatar, one per device size, in the same formats as the boilerplate's (1-bit for Nano and Apex P, 16-level grey on white for Stax and Flex).
 - `build.rs` pre-processes `icons/gno_14x14.gif` + `icons/mask_14x14.gif` into `glyphs/home_nano_nbgl.png` at compile time.
 
@@ -65,12 +72,14 @@ The generic embedded/Rust rules are imported above; the points below are this ap
 - Secrets derived from the seed must never be stored, exported, or shown to the user. `ECPrivateKey` zeroes itself on drop; keep keys scoped to the call that needs them.
 - Use `ledger_device_sdk::log::debug!` around APDU entry points, crypto calls, and parsing — these are the only way to debug on Speculos.
 - The only blind-signing path is package messages behind the "Packages" setting. Do not add others.
+- `GET_PUBLIC_KEY` with `P1 = 0x00` returns the key without a screen, as wallets need to list accounts. Signing always goes through a review.
 
 ## Tests
 
 - `host-tests/` — `cargo +stable test` on the host (it has its own `.cargo/config.toml` that undoes the device target; stable because the pinned nightly would apply the root config's `build-std`). Fast; run it first for any `src/tx` change.
-- `tools/vectors/` — Go program rendering `tests/vectors/sign_docs.json` with upstream gno. Regenerate with `go run . > ../../tests/vectors/sign_docs.json`.
+- `tools/vectors/` — Go program writing `tests/vectors/sign_docs.json`: transactions rendered and signed by the pinned gno, sign-data documents rendered by the tool itself (the pinned gno cannot) and signed by gno, and keys gno derives. Regenerate with `go run . > ../../tests/vectors/sign_docs.json`.
+- `tools/fingerprint/` — Go command printing a package fingerprint on the host, tested against `tests/vectors/fingerprints.json` like the parser.
 - `fuzz/` — cargo-fuzz targets for the parser, DER conversion and source scanner, run by ClusterFuzzLite (`.clusterfuzzlite/`). Run locally with `./fuzz/run.sh <target> <seconds>`, which builds from a copy outside the repo because the root cargo config is for the device.
 - `tests/application_client/` — Python `GnoCommandSender`, response unpacker, vector loading, and `navigation.py` for toggling settings.
-- `tests/standalone/` — Ragger suite. Signatures are checked against both the public key and gno's own signature for the same payload.
-- Tests must construct APDU payloads with named variables — no raw hex literals.
+- `tests/standalone/` — Ragger suite. A signature over a vector is checked against the public key and against gno's own signature for the same payload; one over a payload a test builds is checked against the public key.
+- Tests construct APDU payloads from named values or the vectors, not raw hex literals. The exception is a deliberately malformed frame, as in `test_error_cmd.py`.

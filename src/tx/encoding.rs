@@ -3,6 +3,7 @@
 use alloc::string::String;
 use core::fmt::Write;
 
+use super::rules::MAX_DENOM_LEN;
 use super::Error;
 
 pub const ADDRESS_HRP: &str = "g";
@@ -172,15 +173,39 @@ pub fn parse_i64_nonneg(s: &[u8]) -> Result<u64, Error> {
 /// a realm-issued denom, which is why only the exact string `ugnot` is ever
 /// rendered as GNOT.
 fn valid_denom(d: &[u8]) -> bool {
-    d.len() >= 3
+    (3..=MAX_DENOM_LEN).contains(&d.len())
         && matches!(d[0], b'a'..=b'z' | b'/')
         && d[1..]
             .iter()
             .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b':' | b'/' | b'-'))
 }
 
+/// Measures text without storing it, so its review cost can be charged
+/// before it is rendered.
+struct Count(usize);
+
+impl Write for Count {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.0 += s.len();
+        Ok(())
+    }
+}
+
+/// The length [`write_amount`] renders to.
+pub fn amount_len(amount: u64, denom: &[u8]) -> Result<usize, Error> {
+    let mut count = Count(0);
+    write_amount(&mut count, amount, denom)?;
+    Ok(count.0)
+}
+
+/// The length [`format_coins`] renders to, `None` for the empty set.
+pub fn coins_len(s: &[u8]) -> Result<Option<usize>, Error> {
+    let mut count = Count(0);
+    Ok(write_coins(&mut count, s)?.then_some(count.0))
+}
+
 /// Appends `amount` of `denom` to `out`, rendering ugnot as GNOT.
-pub fn write_amount(out: &mut String, amount: u64, denom: &[u8]) -> Result<(), Error> {
+pub fn write_amount<W: Write>(out: &mut W, amount: u64, denom: &[u8]) -> Result<(), Error> {
     if !valid_denom(denom) {
         return Err(Error::InvalidCoins);
     }
@@ -226,10 +251,15 @@ pub fn parse_coin(coin: &[u8]) -> Result<(u64, &[u8]), Error> {
 /// strictly ascending denoms, hence no duplicates. Returns `None` for the
 /// empty set so callers can say what empty means for their field.
 pub fn format_coins(s: &[u8]) -> Result<Option<String>, Error> {
-    if s.is_empty() {
-        return Ok(None);
-    }
     let mut out = String::new();
+    Ok(write_coins(&mut out, s)?.then_some(out))
+}
+
+/// Writes what [`format_coins`] returns; false for the empty set.
+fn write_coins<W: Write>(out: &mut W, s: &[u8]) -> Result<bool, Error> {
+    if s.is_empty() {
+        return Ok(false);
+    }
     let mut prev: &[u8] = &[];
     for (i, coin) in s.split(|&c| c == b',').enumerate() {
         let (amount, denom) = parse_coin(coin)?;
@@ -237,12 +267,25 @@ pub fn format_coins(s: &[u8]) -> Result<Option<String>, Error> {
             if denom <= prev {
                 return Err(Error::InvalidCoins);
             }
-            out.push_str(", ");
+            out.write_str(", ").map_err(|_| Error::ReviewTooLarge)?;
         }
-        write_amount(&mut out, amount, denom)?;
+        write_amount(out, amount, denom)?;
         prev = denom;
     }
-    Ok(Some(out))
+    Ok(true)
+}
+
+/// The number of decimal digits of `n`.
+pub fn decimal_len(n: u64) -> usize {
+    let mut count = Count(0);
+    let _ = write!(count, "{}", n);
+    count.0
+}
+
+/// Whether a valid address is the all-zero one, which gno treats as missing.
+pub fn is_zero_address(s: &[u8]) -> bool {
+    // Bech32 writes a zero five-bit group as `q`.
+    s.len() == ADDRESS_LEN && s[2..ADDRESS_LEN - 6].iter().all(|&c| c == b'q')
 }
 
 /// Renders a unix timestamp as `YYYY-MM-DD HH:MM:SS UTC`.

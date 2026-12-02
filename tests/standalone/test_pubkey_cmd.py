@@ -17,14 +17,14 @@ def test_get_public_key_matches_gno(backend):
 
 
 def test_get_public_key_other_accounts(backend):
+    """Other accounts and indices, each as gno derives it. The account and
+    the index differ in every path, so swapping them would be caught."""
     client = GnoCommandSender(backend)
-    seen = set()
-    for path in ["m/44'/118'/1'/0/0", "m/44'/118'/0'/0/1", "m/44'/118'/2147483647'/0/2147483647"]:
-        pubkey, address = unpack_get_public_key_response(client.get_public_key(path).data)
-        assert pubkey[0] in (0x02, 0x03)
-        assert address.startswith("g1")
-        seen.add(address)
-    assert len(seen) == 3
+    assert len(VECTORS["accounts"]) == 3
+    for account in VECTORS["accounts"]:
+        pubkey, address = unpack_get_public_key_response(client.get_public_key("m/" + account["path"]).data)
+        assert pubkey.hex() == account["pubkey"]
+        assert address == account["address"]
 
 
 @pytest.mark.parametrize(

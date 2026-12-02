@@ -21,6 +21,18 @@ VECTORS = load_vectors()
 PATH = "m/" + VECTORS["path"]
 PUBKEY = bytes.fromhex(VECTORS["pubkey"])
 
+
+@pytest.fixture
+def packages_enabled(device, backend, navigator):
+    """Turns the Packages setting on for one test and off again afterwards,
+    whatever the test did: the setting is stored on the device."""
+    toggle_package_transactions(device, backend, navigator)
+    try:
+        yield
+    finally:
+        toggle_package_transactions(device, backend, navigator)
+
+
 CLEAR_SIGNED = [
     "send",
     "send_zero_fee_memo",
@@ -70,25 +82,22 @@ def test_sign_package_disabled_by_default(backend, name):
 
 
 @pytest.mark.parametrize("name", PACKAGE_TXS)
-def test_sign_package_with_setting(backend, device, navigator, scenario_navigator, name):
-    toggle_package_transactions(device, backend, navigator)
+def test_sign_package_with_setting(backend, packages_enabled, scenario_navigator, name):
     client = GnoCommandSender(backend)
     with client.sign_tx(PATH, sign_bytes(VECTORS, name)):
         scenario_navigator.review_approve_with_warning(test_name=f"test_sign_package_{name}")
     assert_signed(name, unpack_sign_tx_response(client.get_async_response().data))
-    toggle_package_transactions(device, backend, navigator)
 
 
-def test_sign_package_at_review_limits(backend, device, navigator, scenario_navigator):
+def test_sign_package_at_review_limits(backend, packages_enabled, scenario_navigator):
     """A package with more imports, addresses and files than the review lists,
-    plus a long memo, still fits in device memory and signs."""
+    plus a long memo, still fits in device memory and signs. The reference
+    screens hold every page of it, overflow notices included."""
     name = "addpkg_limits"
-    toggle_package_transactions(device, backend, navigator)
     client = GnoCommandSender(backend)
     with client.sign_tx(PATH, sign_bytes(VECTORS, name)):
-        scenario_navigator.review_approve_with_warning(do_comparison=False)
+        scenario_navigator.review_approve_with_warning(test_name="test_sign_package_at_review_limits")
     assert_signed(name, unpack_sign_tx_response(client.get_async_response().data))
-    toggle_package_transactions(device, backend, navigator)
 
 
 def near_limit_payload(import_padding: int) -> bytes:
@@ -101,17 +110,15 @@ def near_limit_payload(import_padding: int) -> bytes:
     )
 
 
-def test_sign_review_near_memory_limit(backend, device, navigator, scenario_navigator):
+def test_sign_review_near_memory_limit(backend, packages_enabled, scenario_navigator):
     """Within a few bytes of MAX_REVIEW_BYTES and one field of MAX_REVIEW_FIELDS.
     Nano X has the least heap to show it."""
     payload = near_limit_payload(5)
-    toggle_package_transactions(device, backend, navigator)
     client = GnoCommandSender(backend)
     with client.sign_tx(PATH, payload):
-        scenario_navigator.review_approve_with_warning(do_comparison=False)
+        scenario_navigator.review_approve_with_warning(test_name="test_sign_review_near_memory_limit")
     signature = unpack_sign_tx_response(client.get_async_response().data)
     assert check_signature_validity(PUBKEY, signature, payload)
-    toggle_package_transactions(device, backend, navigator)
 
 
 def test_sign_review_over_limit_is_refused(backend):
@@ -122,14 +129,12 @@ def test_sign_review_over_limit_is_refused(backend):
     assert e.value.status == Errors.SW_TX_TOO_LARGE
 
 
-def test_sign_package_rejected_at_warning(backend, device, navigator, scenario_navigator):
-    toggle_package_transactions(device, backend, navigator)
+def test_sign_package_rejected_at_warning(backend, packages_enabled, scenario_navigator):
     client = GnoCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.sign_tx(PATH, sign_bytes(VECTORS, "addpkg")):
             scenario_navigator.review_reject_with_warning()
     assert e.value.status == Errors.SW_DENY
-    toggle_package_transactions(device, backend, navigator)
 
 
 def test_sign_wrong_signer(backend):
@@ -195,17 +200,15 @@ def test_sign_path_chunk_must_announce_more(backend):
     assert e.value.status == Errors.SW_WRONG_P1P2
 
 
-def test_sign_large_package_streams(backend, device, navigator, scenario_navigator):
+def test_sign_large_package_streams(backend, packages_enabled, scenario_navigator):
     """A payload far larger than RAM is hashed and parsed as it streams."""
     name = "run"
     payload = sign_bytes(VECTORS, name).replace(b'"body":"package main', b'"body":"// ' + b"x" * 60_000 + b"\\npackage main", 1)
-    toggle_package_transactions(device, backend, navigator)
     client = GnoCommandSender(backend)
     with client.sign_tx(PATH, payload):
         scenario_navigator.review_approve_with_warning(do_comparison=False)
     signature = unpack_sign_tx_response(client.get_async_response().data)
     assert check_signature_validity(PUBKEY, signature, payload)
-    toggle_package_transactions(device, backend, navigator)
 
 
 # Sessions allowed vm/run, or "*" which includes it.
@@ -223,13 +226,11 @@ def test_sign_session_running_code_disabled_by_default(backend, name):
 
 
 @pytest.mark.parametrize("name", CODE_RUNNING_SESSIONS)
-def test_sign_session_running_code_with_setting(backend, device, navigator, scenario_navigator, name):
-    toggle_package_transactions(device, backend, navigator)
+def test_sign_session_running_code_with_setting(backend, packages_enabled, scenario_navigator, name):
     client = GnoCommandSender(backend)
     with client.sign_tx(PATH, sign_bytes(VECTORS, name)):
         scenario_navigator.review_approve(test_name=f"test_sign_clear_{name}")
     assert_signed(name, unpack_sign_tx_response(client.get_async_response().data))
-    toggle_package_transactions(device, backend, navigator)
 
 
 @pytest.mark.parametrize("max_deposit", [b"1foo", b"0ugnot", b"1ugnot,1zzz"])
@@ -243,18 +244,168 @@ def test_sign_max_deposit_must_be_ugnot(backend, max_deposit):
     assert e.value.status == Errors.SW_TX_PARSING_FAIL
 
 
-def test_sign_escaped_file_names_are_refused(backend):
-    """File names that escape to four times their size hit the review budget
-    instead of exhausting the heap."""
+def test_sign_long_file_names_are_refused(backend):
+    """Sixteen listed file names near gno's 256-byte limit exceed the review
+    budget, and are refused instead of exhausting the heap."""
     doc = sign_bytes(VECTORS, "addpkg")
     start = doc.index(b'"files":[') + len(b'"files":[')
     end = doc.index(b'],"name":"hello"')
-    files = [b'{"body":"package hello\\n","name":"' + b"\\u0000" * 200 + f"f{i:02}.gno".encode() + b'"}' for i in range(16)]
+    files = [b'{"body":"package hello\\n","name":"' + b"a" * 240 + f"f{i:02}.gno".encode() + b'"}' for i in range(16)]
     payload = doc[:start] + b",".join(files) + doc[end:]
     client = GnoCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:
         client.sign_tx_no_ui(PATH, payload)
     assert e.value.status == Errors.SW_TX_TOO_LARGE
+
+
+def calls(messages: int, args: int) -> bytes:
+    """The call vector as `messages` calls of `args` one-character arguments."""
+    doc = sign_bytes(VECTORS, "call")
+    start = doc.index(b'"msgs":[') + len(b'"msgs":[')
+    end = doc.index(b'],"sequence"')
+    old_args = b'"args":["1","Hello","World"]'
+    assert doc.count(old_args) == 1
+    msg = doc[start:end].replace(old_args, b'"args":[' + b",".join([b'"a"'] * args) + b"]")
+    return doc[:start] + b",".join([msg] * messages) + doc[end:]
+
+
+# Limits of src/tx/mod.rs, and what a call adds to a review.
+MAX_MESSAGES = 8
+MAX_REVIEW_FIELDS = 57
+TRANSACTION_FIELDS = 5
+CALL_FIELDS = 5
+
+
+@pytest.mark.parametrize(
+    "messages, args",
+    [
+        (MAX_MESSAGES + 1, 1),
+        (1, MAX_REVIEW_FIELDS - TRANSACTION_FIELDS - CALL_FIELDS + 1),
+    ],
+)
+def test_sign_over_message_or_field_limit(backend, messages, args):
+    """One message or one field too many is refused, far below the byte budget."""
+    client = GnoCommandSender(backend)
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.sign_tx_no_ui(PATH, calls(messages, args))
+    assert e.value.status == Errors.SW_TX_TOO_LARGE
+
+
+def test_sign_at_message_and_field_limits(backend, scenario_navigator):
+    """Exactly the most messages, and exactly the most fields, are reviewed."""
+    client = GnoCommandSender(backend)
+    for payload in (calls(MAX_MESSAGES, 1), calls(1, MAX_REVIEW_FIELDS - TRANSACTION_FIELDS - CALL_FIELDS)):
+        with client.sign_tx(PATH, payload):
+            scenario_navigator.review_approve(do_comparison=False)
+        signature = unpack_sign_tx_response(client.get_async_response().data)
+        assert check_signature_validity(PUBKEY, signature, payload)
+        backend.wait_for_home_screen()
+
+
+@pytest.mark.parametrize(
+    "name, old, new",
+    [
+        # gno's Tx.ValidateBasic: gas above 2^60 - 1.
+        ("send", b'"gas":"100000"', b'"gas":"1152921504606846976"'),
+        # No chain has an ID over 50 bytes.
+        ("send", b'"chain_id":"test-chain"', b'"chain_id":"' + b"c" * 51 + b'"'),
+        # A denomination over 274 bytes, as a fee and as an amount.
+        ("send", b'"denom":"ugnot"', b'"denom":"' + b"a" * 275 + b'"'),
+        ("send", b'"amount":"1234567ugnot"', b'"amount":"1' + b"a" * 275 + b'"'),
+        # m_call: a realm that is not one, a function that is not an identifier.
+        ("call", b'"pkg_path":"gno.land/r/demo/boards"', b'"pkg_path":"gno.land/p/demo/boards"'),
+        ("call", b'"pkg_path":"gno.land/r/demo/boards"', b'"pkg_path":""'),
+        ("call", b'"func":"CreateThread"', b'"func":"Create Thread"'),
+        ("call", b'"func":"CreateThread"', b'"func":""'),
+        # Approving or rejecting nothing.
+        ("enable_pkg", b'"pkg_path":"gno.land/r/demo/hello"', b'"pkg_path":""'),
+        ("reject_pkg", b'"pkg_path":"gno.land/r/demo/hello"', b'"pkg_path":""'),
+        # A session without allow-paths, with an unknown one, or a period over 30 days.
+        ("create_session", b'"allow_paths":["vm/exec:gno.land/r/demo/boards"],', b""),
+        ("create_session", b'"vm/exec:gno.land/r/demo/boards"', b'"vm/add_package"'),
+        ("create_session", b'"spend_period":"86400"', b'"spend_period":"2592001"'),
+        # A deployment with no path, a file name gno refuses, names differing by case.
+        ("addpkg", b'"path":"gno.land/r/demo/hello"', b'"path":""'),
+        ("addpkg", b'"name":"hello.gno"', b'"name":"Hello.gno"'),
+        ("addpkg", b'"name":"gnomod.toml"', b'"name":"HELLO.gno"'),
+    ],
+)
+def test_sign_refuses_what_gno_refuses(backend, name, old, new):
+    """Messages gno's stateless checks refuse are refused before any review."""
+    doc = sign_bytes(VECTORS, name)
+    assert doc.count(old) == 1
+    client = GnoCommandSender(backend)
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.sign_tx_no_ui(PATH, doc.replace(old, new))
+    assert e.value.status == Errors.SW_TX_PARSING_FAIL
+
+
+def test_sign_run_at_another_path(backend):
+    """A script names no path or its caller's reserved one."""
+    doc = sign_bytes(VECTORS, "run")
+    reserved = b'"path":"gno.land/e/' + VECTORS["address"].encode() + b'/run"'
+    assert doc.count(reserved) == 1
+    client = GnoCommandSender(backend)
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.sign_tx_no_ui(PATH, doc.replace(reserved, b'"path":"gno.land/r/demo/hello"'))
+    assert e.value.status == Errors.SW_TX_PARSING_FAIL
+
+
+def test_sign_second_fee_coin_refused_as_it_opens(backend):
+    """The chunk that opens a second fee coin is refused, not acknowledged."""
+    doc = sign_bytes(VECTORS, "send")
+    coin = b'{"amount":"1000","denom":"ugnot"}'
+    cut = doc.index(coin) + len(coin)
+    client = GnoCommandSender(backend)
+    client.sign_tx_start(PATH)
+    backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=doc[:cut] + b",")
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=b"{")
+    assert e.value.status == Errors.SW_TX_PARSING_FAIL
+    assert_session_closed(backend, b"}")
+
+
+def test_sign_empty_payload(backend):
+    """An empty payload is one empty last chunk: refused, and the session closed."""
+    client = GnoCommandSender(backend)
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.sign_tx_no_ui(PATH, b"")
+    assert e.value.status == Errors.SW_TX_PARSING_FAIL
+    assert_session_closed(backend, b"{}")
+
+
+def extended_apdu(ins: int, p1: int, p2: int, data: bytes) -> bytes:
+    """An extended-length APDU, the only form that carries over 255 bytes."""
+    extended_length_marker = 0x00
+    return bytes([CLA, ins, p1, p2, extended_length_marker]) + len(data).to_bytes(2, "big") + data
+
+
+def test_sign_chunk_over_255_bytes(backend):
+    """A chunk is a short APDU's data field: 255 bytes pass, 256 do not."""
+    largest_chunk = 255
+    doc = sign_bytes(VECTORS, "addpkg_limits")
+    client = GnoCommandSender(backend)
+    client.sign_tx_start(PATH)
+    backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=doc[:largest_chunk])
+    oversized = doc[largest_chunk : 2 * largest_chunk + 1]
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange_raw(extended_apdu(InsType.SIGN_TX, P1.SIGN_TX_NEXT, P2.SIGN_TX_MORE, oversized))
+    assert e.value.status == Errors.SW_WRONG_APDU_LENGTH
+    assert_session_closed(backend, doc[largest_chunk:][:10])
+
+
+def test_sign_transport_error_leaves_session_open(backend):
+    """A frame the SDK refuses on its own never reaches the app, so it does not
+    close the session: the next chunk is still parsed."""
+    rest = open_session_with_prefix(backend)
+    truncated_frame = bytes([CLA, InsType.SIGN_TX, P1.SIGN_TX_NEXT])
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange_raw(truncated_frame)
+    assert e.value.status == Errors.SW_WRONG_APDU_LENGTH
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=b"[")
+    assert e.value.status == Errors.SW_TX_PARSING_FAIL
+    assert_session_closed(backend, rest)
 
 
 def open_session_with_prefix(backend) -> bytes:

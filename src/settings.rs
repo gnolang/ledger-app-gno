@@ -24,20 +24,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    #[inline(never)]
-    #[allow(unused)]
-    pub fn get_mut(&mut self) -> &mut AtomicStorage<[u8; SETTINGS_SIZE]> {
-        let data = &raw mut DATA;
-        unsafe { (*data).get_mut() }
-    }
-
-    #[inline(never)]
-    #[allow(unused)]
-    pub fn get_ref(&mut self) -> &AtomicStorage<[u8; SETTINGS_SIZE]> {
-        let data = &raw const DATA;
-        unsafe { (*data).get_ref() }
-    }
-
     #[allow(unused)]
     pub fn get_element(&self, index: usize) -> u8 {
         let data = &raw const DATA;

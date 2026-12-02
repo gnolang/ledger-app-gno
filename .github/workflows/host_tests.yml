@@ -3,7 +3,8 @@ name: Host-side parser tests
 # The sign-doc parser in src/tx has no device dependency. host-tests compiles it
 # for the host and replays the payloads in tests/vectors, which tools/vectors
 # renders with upstream gno. The second job fails if those vectors drift from
-# what the pinned gno version produces.
+# what the pinned gno version produces, or if tools/fingerprint disagrees with
+# the fingerprints the parser shows for them.
 
 on:
   workflow_call:
@@ -48,3 +49,7 @@ jobs:
       - run: go run . > ../../tests/vectors/sign_docs.json
         working-directory: tools/vectors
       - run: git diff --exit-code tests/vectors
+      # The host command users compare a package fingerprint with, checked
+      # against the fingerprints the device parser yields for the vectors.
+      - run: go vet ./... && go test ./...
+        working-directory: tools/fingerprint

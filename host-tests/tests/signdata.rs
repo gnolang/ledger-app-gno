@@ -489,14 +489,21 @@ fn origin_is_written_as_a_browser_writes_it() {
 
 #[test]
 fn the_text_is_shown_whole_or_refused() {
-    let r = parse(&with_field("data", &"a".repeat(MAX_VALUE_LEN))).unwrap();
-    assert_eq!(r.fields.last().unwrap().value.len(), MAX_VALUE_LEN);
+    // Each text ends in characters found nowhere else in it, so a review that
+    // lost or altered its tail would not match.
+    let ascii = format!("{}<END", "a".repeat(MAX_VALUE_LEN - 4));
+    let r = parse(&with_field("data", &ascii.replace('<', "\\u003c"))).unwrap();
+    assert_eq!(r.fields.last().unwrap().name, "Message");
+    assert_eq!(r.fields.last().unwrap().value, ascii);
     assert_eq!(
         parse(&with_field("data", &"a".repeat(MAX_VALUE_LEN + 1))).err(),
         Some(Error::ValueTooLong)
     );
-    // The longest text at its widest on screen still fits the review.
-    let wide = "é".repeat(MAX_VALUE_LEN / 2);
+
+    // The longest text at its widest on screen still fits the review: four
+    // displayed characters for each byte of a non-ASCII character.
+    let wide = format!("{}\\nEND", "é".repeat((MAX_VALUE_LEN - 4) / 2));
     let r = parse(&with_field("data", &wide)).unwrap();
-    assert_eq!(r.fields.last().unwrap().value.len(), MAX_VALUE_LEN * 4);
+    let expected = format!("{}\\nEND", "\\xc3\\xa9".repeat((MAX_VALUE_LEN - 4) / 2));
+    assert_eq!(r.fields.last().unwrap().value, expected);
 }

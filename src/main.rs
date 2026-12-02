@@ -64,6 +64,10 @@ const P2_SIGN_TX_MORE: u8 = 0x80;
 #[repr(u16)]
 #[derive(Clone, Copy, PartialEq)]
 pub enum AppSW {
+    /// The device is showing a flow the user started on it; nothing was
+    /// processed and the command can be resent. Same value as the SDK's
+    /// answer to a command sent before the previous one was replied to.
+    Busy = 0x6901,
     Deny = 0x6985,
     WrongP1P2 = 0x6A86,
     InsNotSupported = 0x6D00,
@@ -73,7 +77,6 @@ pub enum AppSW {
     TxParsingFail = 0xB005,
     TxSignFail = 0xB008,
     KeyDeriveFail = 0xB009,
-    VersionParsingFail = 0xB00A,
     InvalidPath = 0xB00B,
     TxNoSession = 0xB00C,
     TxWrongSigner = 0xB00D,
@@ -154,17 +157,19 @@ fn show_status_and_home_if_needed(
         (Instruction::GetPubkey { display: true }, AppSW::Deny | AppSW::Ok) => {
             (true, StatusType::Address)
         }
-        (Instruction::SignTx { .. }, AppSW::Deny | AppSW::Ok) if tx_ctx.finished() => {
+        (Instruction::SignTx { .. }, AppSW::PackageTxDisabled) => {
+            show_home();
+            return;
+        }
+        // Whatever follows a review, a failure to sign included, ends on a
+        // status page and the home screen.
+        (Instruction::SignTx { .. }, _) if tx_ctx.finished() => {
             let status_type = if tx_ctx.off_chain() {
                 StatusType::Message
             } else {
                 StatusType::Transaction
             };
             (true, status_type)
-        }
-        (Instruction::SignTx { .. }, AppSW::PackageTxDisabled) => {
-            show_home();
-            return;
         }
         (_, _) => (false, StatusType::Transaction),
     };
@@ -187,6 +192,14 @@ extern "C" fn sample_main(_arg0: u32) {
 
     loop {
         let command = comm.next_command();
+        // A host command would replace the screens of "Show address" with its
+        // own, under the same title: the user's flow keeps the screen.
+        if app_ui::show_address::active() {
+            if command.reply(&[], AppSW::Busy).is_err() {
+                panic!("reply not delivered");
+            }
+            continue;
+        }
         let decoded = command.decode::<Instruction>();
         // A signing session survives only its own chunks: any malformed or
         // unrelated command closes it, so the host must start over.
@@ -201,7 +214,13 @@ extern "C" fn sample_main(_arg0: u32) {
 
         let status = match handle_apdu(command, &ins, &mut tx_ctx) {
             Ok(reply) => {
-                let _ = reply.send(AppSW::Ok);
+                // An undelivered reply leaves the host and the device
+                // disagreeing about the command, and the SDK waiting for it
+                // to complete. There is no safe way on: exit, as the SDK does
+                // for an undelivered error.
+                if reply.send(AppSW::Ok).is_err() {
+                    panic!("reply not delivered");
+                }
                 AppSW::Ok
             }
             Err(sw) => {

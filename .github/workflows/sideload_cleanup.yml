@@ -22,7 +22,20 @@ jobs:
         run: |
           # Same naming as the publish_tag computed in sideload_installer.yml.
           tag="build-$(printf '%s' "${DELETED_BRANCH}" | tr -c 'A-Za-z0-9._-' '-')"
-          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
+          # Only a 404 means there is no such release: any other failure stops
+          # the job instead of passing for "nothing to do".
+          release_exists() {
+            local out
+            if out=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$1" --silent 2>&1); then
+              return 0
+            fi
+            if grep -q "HTTP 404" <<< "${out}"; then
+              return 1
+            fi
+            echo "${out}" >&2
+            exit 1
+          }
+          if release_exists "${tag}"; then
             gh release delete "${tag}" --cleanup-tag --yes --repo "${GITHUB_REPOSITORY}"
             echo "Deleted ${tag}"
           else

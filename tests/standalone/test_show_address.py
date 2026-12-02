@@ -3,10 +3,14 @@ index, and the device shows the address at m/44'/118'/<account>'/0/<index>,
 with no host involved."""
 
 import pytest
-from application_client.gno_command_sender import GnoCommandSender
+from application_client.gno_command_sender import Errors, GnoCommandSender
 from application_client.gno_response_unpacker import unpack_get_public_key_response
 from application_client.navigation import leave_keypad, open_show_address, type_digits
+from application_client.utils import load_vectors
+from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavInsID
+
+VECTORS = load_vectors()
 
 MAX_DIGITS = 7
 
@@ -84,6 +88,51 @@ def test_show_address_matches_get_public_key(device, backend, navigator, account
     shown = review_text(device, backend, navigator)
     assert expected in shown
     assert f"m/44'/118'/{account}'/0/{index}" in shown
+
+
+def test_show_address_matches_gno(device, backend, navigator):
+    """The address gno derives, not one read back from the device. The account
+    and the index differ, so swapping them would be caught."""
+    account = VECTORS["accounts"][0]
+    assert account["path"] == "44'/118'/1'/0/2"
+    enter(device, backend, navigator, "1", "2")
+    shown = review_text(device, backend, navigator)
+    assert account["address"] in shown
+    assert "m/44'/118'/1'/0/2" in shown
+
+
+def test_show_address_keeps_the_screen(device, backend, navigator):
+    """While the flow is on screen every host command is answered busy, so
+    none can put its own review in place of the user's."""
+    client = GnoCommandSender(backend)
+    account = VECTORS["accounts"][0]
+    backend.wait_for_home_screen()
+    navigator.navigate(open_show_address(device), screen_change_before_first_instruction=False)
+    for command in (client.get_version, lambda: client.get_public_key("m/" + VECTORS["path"])):
+        with pytest.raises(ExceptionRAPDU) as e:
+            command()
+        assert e.value.status == Errors.SW_COMMAND_NOT_ACCEPTED
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.get_public_key_with_confirmation("m/" + VECTORS["path"]):
+            pass
+    assert e.value.status == Errors.SW_COMMAND_NOT_ACCEPTED
+    # The flow goes on with what the user types, and still shows their address.
+    navigator.navigate(
+        type_digits(device, "1") + type_digits(device, "2"),
+        screen_change_before_first_instruction=False,
+        screen_change_after_last_instruction=False,
+    )
+    shown = review_text(device, backend, navigator)
+    assert account["address"] in shown
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.get_version()
+    assert e.value.status == Errors.SW_COMMAND_NOT_ACCEPTED
+    # review_text stopped on the confirmation page.
+    confirm = NavInsID.BOTH_CLICK if device.is_nano else NavInsID.USE_CASE_ADDRESS_CONFIRMATION_CONFIRM
+    navigator.navigate([confirm], screen_change_before_first_instruction=False)
+    backend.wait_for_home_screen()
+    # Back on the home screen, commands are served again.
+    assert address_at(backend, 0, 0) == VECTORS["address"]
 
 
 def type_full_keypad(device, navigator, digits: str) -> None:

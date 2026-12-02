@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 
 struct Vectors {
     address: String,
+    /// The address gno derives for the key the session vectors delegate to.
+    session_key_address: String,
     pubkey: Vec<u8>,
     cases: Vec<(String, String)>,
 }
@@ -14,6 +16,7 @@ fn vectors() -> Vectors {
     let v: Value = serde_json::from_str(raw).unwrap();
     Vectors {
         address: v["address"].as_str().unwrap().to_owned(),
+        session_key_address: v["session_key_address"].as_str().unwrap().to_owned(),
         pubkey: hex(v["pubkey"].as_str().unwrap()),
         cases: v["vectors"]
             .as_array()
@@ -99,16 +102,20 @@ fn derived_address_matches_gno() {
 }
 
 #[test]
-fn every_vector_parses_at_every_chunk_size() {
+fn every_vector_parses_the_same_however_it_is_chunked() {
     let v = vectors();
     for (name, doc) in &v.cases {
-        let all = |r: &Review| -> Vec<(String, String)> {
-            r.fields
+        let all = |r: &Review| -> (Vec<(String, String)>, [bool; 3]) {
+            let fields = r
+                .fields
                 .iter()
                 .map(|f| (f.name.to_string(), f.value.clone()))
-                .collect()
+                .collect();
+            (fields, [r.blind, r.runs_code, r.off_chain])
         };
-        let whole = all(&parse(&v.address, doc).unwrap_or_else(|e| panic!("{name}: {e:?}")));
+        // The baseline is the document fed in one piece.
+        let whole = all(&parse_chunked(&v.address, doc.as_bytes(), doc.len())
+            .unwrap_or_else(|e| panic!("{name}: {e:?}")));
         for chunk in [1, 2, 3, 7, 64, 255] {
             let r = parse_chunked(&v.address, doc.as_bytes(), chunk)
                 .unwrap_or_else(|e| panic!("{name} chunk {chunk}: {e:?}"));
@@ -232,19 +239,18 @@ fn enable_and_reject_package() {
 fn sessions() {
     let v = vectors();
     let f = fields(&parse(&v.address, &case(&v, "create_session")).unwrap());
-    let session_key = f
-        .iter()
-        .find(|(n, _)| n == "Session key")
-        .unwrap()
-        .1
-        .clone();
-    encoding::validate_address(session_key.as_bytes()).unwrap();
+    // Derived by gno, not read back from the review.
+    let session_key = v.session_key_address.clone();
+    assert_ne!(session_key, v.address);
     assert_eq!(
         f[..6],
         pairs(&[
             ("Type", "Create session"),
             ("Session key", &session_key),
-            ("Allowed", "vm/exec:gno.land/r/demo/boards"),
+            (
+                "Allowed",
+                "vm/exec:gno.land/r/demo/boards and realms below it"
+            ),
             ("Expires", "2027-01-01 00:00:00 UTC"),
             ("Spend limit", "5 GNOT"),
             ("Spend period", "86400 seconds"),
@@ -256,7 +262,10 @@ fn sessions() {
         f[..7],
         pairs(&[
             ("Type", "Create session"),
-            ("Warning", "Session may sign any message, scripts included"),
+            (
+                "Warning",
+                "Session may send coins, call any realm and run scripts"
+            ),
             ("Warning", "Session never expires"),
             ("Session key", &session_key),
             ("Allowed", "*"),
@@ -366,6 +375,29 @@ fn run_shows_what_the_script_may_send() {
         case(&v, "addpkg").replacen(r#","package":{"#, r#","max_send":"1ugnot","package":{"#, 1);
     assert_ne!(addpkg, case(&v, "addpkg"));
     assert_eq!(parse(&v.address, &addpkg).err(), Some(Error::UnknownKey));
+}
+
+/// tests/vectors/fingerprints.json is what the device shows for each package
+/// vector. tools/fingerprint, the command users compare with, is tested
+/// against the same file.
+#[test]
+fn fingerprints_match_the_host_command() {
+    let v = vectors();
+    let golden: Value =
+        serde_json::from_str(include_str!("../../tests/vectors/fingerprints.json")).unwrap();
+    let golden = golden.as_object().unwrap();
+    let mut packages = 0;
+    for (name, doc) in &v.cases {
+        let r = parse(&v.address, doc).unwrap();
+        let shown = r.fields.iter().find(|f| f.name == "Fingerprint");
+        assert_eq!(shown.is_some(), golden.contains_key(name), "{name}");
+        if let Some(field) = shown {
+            packages += 1;
+            assert_eq!(field.value, golden[name].as_str().unwrap(), "{name}");
+            assert_eq!(field.value, reference_fingerprint(doc), "{name}");
+        }
+    }
+    assert_eq!((packages, golden.len()), (5, 5));
 }
 
 /// The package fields of a single-message review, between the type and `Send`.
@@ -755,6 +787,9 @@ fn encoding_helpers() {
     encoding::decode_base64(b"AAA=", &mut out).unwrap();
 }
 
+/// What the near-limit fixture costs the review, of MAX_REVIEW_BYTES.
+const NEAR_LIMIT_BYTES: usize = 3060;
+
 #[test]
 fn review_near_memory_limit_fits() {
     // Mirrors near_limit_payload in the Ragger suite.
@@ -773,13 +808,18 @@ fn review_near_memory_limit_fits() {
         Some(Error::ReviewTooLarge)
     );
     let r = parse(&v.address, &near_limit(5)).unwrap();
-    assert!(r.fields.len() >= host_tests::tx::MAX_REVIEW_FIELDS - 1);
     let bytes: usize = r
         .fields
         .iter()
         .map(|f| f.name.len() + f.value.len() + 2)
         .sum();
-    assert!(bytes > host_tests::tx::MAX_REVIEW_BYTES * 9 / 10, "{bytes}");
+    // The fixture the device suite signs: every field, and all but a few
+    // bytes of the budget. tests/rules.rs lands on each limit exactly.
+    assert_eq!(
+        (r.fields.len(), bytes),
+        (host_tests::tx::MAX_REVIEW_FIELDS, NEAR_LIMIT_BYTES)
+    );
+    const { assert!(host_tests::tx::MAX_REVIEW_BYTES - NEAR_LIMIT_BYTES < 16) };
 }
 
 #[test]
@@ -899,13 +939,14 @@ fn fee_is_one_positive_coin() {
     let two = case(&v, "send").replace(coin, &format!("{coin},{coin}"));
     assert_eq!(parse(&v.address, &two).err(), Some(Error::InvalidCoins));
 
-    // A second coin is refused as soon as it is read, so an endless fee array
-    // cannot grow the review before the payload ends.
-    let mut p = Parser::<HostHashes>::new(signer(&v.address));
-    let prefix = format!(
-        "{{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{{\"amount\":[{coin},{coin}"
+    // A second coin is refused as it opens, before any of it is read, so a
+    // chunk that ends inside it is never acknowledged.
+    let head = format!(
+        "{{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{{\"amount\":[{coin},"
     );
-    assert_eq!(p.feed(prefix.as_bytes()).err(), Some(Error::InvalidCoins));
+    let mut p = Parser::<HostHashes>::new(signer(&v.address));
+    assert_eq!(p.feed(head.as_bytes()), Ok(()));
+    assert_eq!(p.feed(b"{").err(), Some(Error::InvalidCoins));
 }
 
 #[test]
@@ -990,11 +1031,11 @@ fn addpkg_with_files(v: &Vectors, names: &[String]) -> String {
 }
 
 #[test]
-fn escaped_file_names_are_charged_before_they_are_kept() {
+fn file_names_are_charged_before_they_are_kept() {
     let v = vectors();
-    // Each name decodes to 200 NULs, which display as 800 characters.
+    // Sixteen listed names near gno's 256-byte limit exceed the review.
     let names: Vec<String> = (0..16)
-        .map(|i| format!("{}f{i:02}.gno", "\\u0000".repeat(200)))
+        .map(|i| format!("{}f{i:02}.gno", "a".repeat(240)))
         .collect();
     assert_eq!(
         parse(&v.address, &addpkg_with_files(&v, &names)).err(),

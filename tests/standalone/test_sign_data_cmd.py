@@ -14,6 +14,7 @@ from application_client.utils import (
     sign_bytes,
 )
 from ragger.error import ExceptionRAPDU
+from ragger.navigator import NavIns, NavInsID
 
 VECTORS = load_vectors()
 PATH = "m/" + VECTORS["path"]
@@ -132,15 +133,70 @@ def test_sign_data_with_a_transaction_message(backend):
         assert e.value.status == Errors.SW_TX_PARSING_FAIL
 
 
+WIDE_CHAR = "é"
+# Line feed, then characters found nowhere else in the text.
+TEXT_ENDING = "\\nEND"
+TEXT_ENDING_LEN = len("\nEND")
+WIDE_CHARS = (MAX_TEXT_LEN - TEXT_ENDING_LEN) // len(WIDE_CHAR.encode("utf-8"))
+LONGEST_TEXT = WIDE_CHAR * WIDE_CHARS + TEXT_ENDING
+# How the device shows each `é`, and the whole text.
+WIDE_CHAR_SHOWN = "\\xc3\\xa9"
+LONGEST_TEXT_SHOWN = WIDE_CHAR_SHOWN * WIDE_CHARS + TEXT_ENDING
+
+
 def test_sign_data_longest_text(backend, scenario_navigator):
     """The longest text, at its widest on screen, fits in device memory.
-    Nano X has the least heap to show it."""
-    wide_char = "é"
-    text = wide_char * (MAX_TEXT_LEN // len(wide_char.encode("utf-8")))
-    payload = proof_with_text(text)
+    Nano X has the least heap to show it. On Nano the reference screens page
+    through all of it, down to its ending; touch devices show its start here
+    and the rest in test_sign_data_longest_text_in_full."""
+    payload = proof_with_text(LONGEST_TEXT)
     client = GnoCommandSender(backend)
     with client.sign_tx(PATH, payload):
-        scenario_navigator.review_approve(do_comparison=False)
+        scenario_navigator.review_approve(test_name="test_sign_data_longest_text")
+    signature = unpack_sign_tx_response(client.get_async_response().data)
+    assert check_signature_validity(PUBKEY, signature, payload)
+
+
+def screen_texts(backend) -> list[str]:
+    return [event["text"] for event in backend.get_current_screen_content()["events"]]
+
+
+def test_sign_data_longest_text_in_full(device, backend, navigator):
+    """On touch devices a long value is cut short with a "More" button. Opening
+    it shows the whole text, to its last character."""
+    if device.is_nano:
+        pytest.skip("Nano pages through the whole text in the review itself")
+    more = "More"
+    most_pages = 12
+    payload = proof_with_text(LONGEST_TEXT)
+    client = GnoCommandSender(backend)
+    with client.sign_tx(PATH, payload):
+        backend.wait_for_text_on_screen("Review message")
+        for _ in range(most_pages):
+            if more in screen_texts(backend):
+                break
+            navigator.navigate([NavInsID.USE_CASE_REVIEW_NEXT], screen_change_before_first_instruction=False)
+        button = next(e for e in backend.get_current_screen_content()["events"] if e["text"] == more)
+        centre = (button["x"] + button["w"] // 2, button["y"] + button["h"] // 2)
+        navigator.navigate([NavIns(NavInsID.TOUCH, centre)], screen_change_before_first_instruction=False)
+
+        # The details view pages through the value under its label, marking
+        # each page but the last as continued. Its lines, joined, are the text.
+        label, continued = "Message", "..."
+        shown = ""
+        for _ in range(most_pages):
+            texts = screen_texts(backend)
+            assert texts[0] == label
+            shown += "".join(t for t in texts[1:] if t != continued)
+            if continued not in texts:
+                break
+            navigator.navigate([NavInsID.USE_CASE_VIEW_DETAILS_NEXT], screen_change_before_first_instruction=False)
+        assert shown == LONGEST_TEXT_SHOWN
+
+        navigator.navigate(
+            [NavInsID.USE_CASE_VIEW_DETAILS_EXIT, NavInsID.USE_CASE_REVIEW_NEXT, NavInsID.USE_CASE_REVIEW_CONFIRM],
+            screen_change_before_first_instruction=False,
+        )
     signature = unpack_sign_tx_response(client.get_async_response().data)
     assert check_signature_validity(PUBKEY, signature, payload)
 

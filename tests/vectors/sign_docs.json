@@ -3,6 +3,24 @@
   "path": "44'/118'/0'/0/0",
   "pubkey": "026785bcec7c2441f8fbf40e1ba9f01028a26eadea29b7f5b3f3fc31d2c7b8dd3a",
   "address": "g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf",
+  "accounts": [
+    {
+      "path": "44'/118'/1'/0/2",
+      "pubkey": "024f76ff74e2cf6a72f319c778f90af8d91e24629cc7a19be0db6232a481a364b5",
+      "address": "g1gwgv8y8hfq9038c8gygkerwqdezqekrvy29k0y"
+    },
+    {
+      "path": "44'/118'/2'/0/1",
+      "pubkey": "027af04ac3a15ac2adad8da55f92c48a6421a52c8edcb5bc34faf844a5bd1f87e9",
+      "address": "g1zvk9pjmxsuc38dyxaz7eennv9g6nneyra3dty3"
+    },
+    {
+      "path": "44'/118'/2147483647'/0/2147483647",
+      "pubkey": "027431b8b6bfe9ed1e25f949c61e8011e2e03e81ab722f3ccbd3bc07de9f5c180e",
+      "address": "g1ya4t0ar5zf6a6q8uyuqsrt6as3jp5z0kxfh3pk"
+    }
+  ],
+  "session_key_address": "g122jlf685ds9yml0wc59c5ufc660pfeccq89tlk",
   "vectors": [
     {
       "name": "send",

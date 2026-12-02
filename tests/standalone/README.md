@@ -1,7 +1,8 @@
 # Standalone Functional Tests
 
-This directory contains the **standalone functional test suite** for the Ledger application.  
-It is intended to validate the application’s behavior in a **generic context**, when launched directly from the device's dashboard.
+This directory contains the **standalone functional test suite** for the Ledger application.
+The tests start with the application already running, on its home screen: CI hands Ragger the
+compiled binary, and nothing here launches it from the device's dashboard.
 
 These tests are written using:
 
@@ -12,13 +13,12 @@ These tests are written using:
 
 ## Purpose
 
-The standalone test suite ensures that:
+The standalone test suite checks that:
 
-- The application launches correctly from the dashboard
-- The main menu and navigation behave as expected
-- Core commands (e.g., `GET_VERSION`, `GET_PUBLIC_KEY`, `SIGN_TX`) function properly
-- User approval flows work under normal conditions
-- Errors are correctly reported and handled
+- The home screen, its settings and "Show address" behave as expected
+- The commands (`GET_VERSION`, `GET_APP_NAME`, `GET_PUBLIC_KEY`, `SIGN_TX`) function properly
+- Reviews show what is signed, and approval and rejection both work
+- Errors are reported with the status words of `docs/APDU.md`
 
 ---
 
@@ -26,10 +26,13 @@ The standalone test suite ensures that:
 
 ```text
 standalone/
-├── conftest.py              # Pytest fixtures and device setup
+├── conftest.py              # Pulls in Ragger's fixtures
 ├── test_*.py                # Functional test cases
-├── snapshots/               # Ragger UI snapshots
-├── snapshots-tmp/           # Temporary snapshot diffs (not tracked in git)
+├── snapshots/               # Reference screens, per device and test
+├── snapshots-tmp/           # Screens of the last run (not tracked in git)
 ├── requirements.txt         # Python dependencies
-└── utils.py                 # Local test helpers
+└── usage.md                 # How to run the suite
 ```
+
+Helpers shared by the tests are in `../application_client/`: `utils.py` loads the vectors and
+verifies signatures, and `navigation.py` drives the settings and the keypads.

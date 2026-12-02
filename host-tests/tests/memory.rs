@@ -90,7 +90,7 @@ fn hostile_payloads_are_refused_within_bounded_memory() {
     assert_eq!(result, Err(Error::InvalidCoins));
     assert!(peak < BOUND, "fee peak {peak}");
 
-    // Long file names that escape to four times their size.
+    // File names at their longest.
     let (signer, addpkg) = vector("addpkg");
     let start = addpkg.find("\"files\":[").unwrap() + "\"files\":[".len();
     let end = addpkg.find("],\"name\":\"hello\"").unwrap();
@@ -98,7 +98,7 @@ fn hostile_payloads_are_refused_within_bounded_memory() {
         .map(|i| {
             format!(
                 "{{\"body\":\"package hello\\n\",\"name\":\"{}f{i:02}.gno\"}}",
-                "\\u0001".repeat(240)
+                "a".repeat(240)
             )
         })
         .collect();
@@ -106,4 +106,36 @@ fn hostile_payloads_are_refused_within_bounded_memory() {
     let (result, peak) = measure(&signer, doc.as_bytes());
     assert_eq!(result, Err(Error::ReviewTooLarge));
     assert!(peak < BOUND, "file name peak {peak}");
+}
+
+#[test]
+fn a_file_that_overflows_the_review_is_refused_before_it_is_kept() {
+    let _serial = SERIAL.lock().unwrap();
+    // A memo that takes two thirds of the review, then a last file whose
+    // sixteen imports do not fit in what is left.
+    let (signer, doc) = vector("addpkg");
+    let doc = doc.replace(
+        "\"memo\":\"\"",
+        &format!("\"memo\":\"{}\"", "é".repeat(256)),
+    );
+    let imports: String = (0..16)
+        .map(|i| {
+            format!(
+                "import \\\"gno.land/p/demo/{}/n{i:02}\\\"\\n",
+                "x".repeat(100)
+            )
+        })
+        .collect();
+    let last = format!("{{\"body\":\"package hello\\n{imports}\",\"name\":\"zz_last.gno\"}}");
+    let end = doc.find("],\"name\":\"hello\"").unwrap();
+    let with_last = format!("{},{}{}", &doc[..end], last, &doc[end..]);
+    let (result, peak) = measure(&signer, with_last.as_bytes());
+    assert_eq!(result, Err(Error::ReviewTooLarge));
+    assert!(peak < BOUND, "peak {peak}");
+    // Without the memo the same file is listed, so it is the budget that
+    // refused it.
+    let (signer, plain) = vector("addpkg");
+    let end = plain.find("],\"name\":\"hello\"").unwrap();
+    let plain = format!("{},{}{}", &plain[..end], last, &plain[end..]);
+    assert_eq!(measure(&signer, plain.as_bytes()).0, Ok(()));
 }

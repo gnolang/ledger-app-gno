@@ -8,6 +8,9 @@ use alloc::boxed::Box;
 use ledger_device_sdk::io::{Command, CommandResponse};
 use ledger_device_sdk::log;
 
+/// The most payload bytes one chunk carries: a short APDU's data field.
+const MAX_CHUNK_LEN: usize = 255;
+
 /// A signing session, open from the path chunk until the last chunk.
 struct Session {
     path: Bip32Path,
@@ -88,6 +91,11 @@ pub fn handler_sign_tx<'a>(
 
     let mut session = ctx.session.take().ok_or(AppSW::TxNoSession)?;
     let data = command.get_data();
+    // The SDK also decodes extended-length APDUs, which the protocol has no
+    // use for.
+    if data.len() > MAX_CHUNK_LEN {
+        return Err(AppSW::WrongApduLength);
+    }
     session.digest.update(data);
     session.parser.feed(data).map_err(parse_error)?;
     if more {

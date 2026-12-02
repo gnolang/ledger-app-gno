@@ -42,11 +42,29 @@ static mut REVIEW: Review = unsafe { core::mem::zeroed() };
 /// The account typed on the first keypad, while the second one is up.
 static mut ACCOUNT: u32 = 0;
 
+/// Set from the first keypad until the flow is back on the home screen.
+static mut ACTIVE: bool = false;
+
+/// Whether the flow is on screen. Host commands are refused meanwhile, so
+/// none of them can put its own screen in place of the user's.
+pub fn active() -> bool {
+    // SAFETY: the app is single-threaded; the flag is written by this flow's
+    // callbacks, which run inside `Comm::next_command`, and read between two
+    // of its calls.
+    unsafe { *addr_of!(ACTIVE) }
+}
+
+enum ShowError {
+    InvalidIndex,
+    Derivation,
+}
+
 /// The home screen action: asks for the account, then the index.
 pub fn start() {
     // SAFETY: the title is a static C string and the callbacks match NBGL's
-    // signatures.
+    // signatures; ACTIVE is only written from this flow.
     unsafe {
+        *addr_of_mut!(ACTIVE) = true;
         nbgl_useCaseKeypad(
             c"Account".as_ptr(),
             1,
@@ -88,10 +106,13 @@ unsafe extern "C" fn on_index(digits: *const u8, len: u8) {
     let digits = unsafe { core::slice::from_raw_parts(digits, len as usize) };
     // SAFETY: set by `on_account` before this keypad was shown.
     let account = unsafe { *addr_of!(ACCOUNT) };
-    if show(account, digits).is_none() {
-        // SAFETY: a static C string, and a callback matching NBGL's signature.
-        unsafe { nbgl_useCaseStatus(c"Invalid address index".as_ptr(), false, Some(go_home)) };
-    }
+    let message = match show(account, digits) {
+        Ok(()) => return,
+        Err(ShowError::InvalidIndex) => c"Invalid address index",
+        Err(ShowError::Derivation) => c"Could not derive the address",
+    };
+    // SAFETY: a static C string, and a callback matching NBGL's signature.
+    unsafe { nbgl_useCaseStatus(message.as_ptr(), false, Some(go_home)) };
 }
 
 /// Parses the ASCII digits the keypad returns, at most `MAX_DIGITS`.
@@ -137,10 +158,11 @@ fn path_text(account: u32, index: u32) -> [u8; PATH_LEN + 1] {
     out
 }
 
-fn show(account: u32, digits: &[u8]) -> Option<()> {
-    let index = parse_number(digits)?;
-    let path = Bip32Path::address(account, index).ok()?;
-    let address = crypto::address(&crypto::public_key(&path).ok()?);
+fn show(account: u32, digits: &[u8]) -> Result<(), ShowError> {
+    let index = parse_number(digits).ok_or(ShowError::InvalidIndex)?;
+    let path = Bip32Path::address(account, index).map_err(|_| ShowError::InvalidIndex)?;
+    let pubkey = crypto::public_key(&path).map_err(|_| ShowError::Derivation)?;
+    let address = crypto::address(&pubkey);
 
     let mut new = Review {
         address: [0; ADDRESS_LEN + 1],
@@ -170,7 +192,7 @@ fn show(account: u32, digits: &[u8]) -> Option<()> {
             Some(on_review),
         );
     }
-    Some(())
+    Ok(())
 }
 
 unsafe extern "C" fn on_review(confirmed: bool) {
@@ -187,5 +209,7 @@ unsafe extern "C" fn back_to_account() {
 }
 
 unsafe extern "C" fn go_home() {
+    // SAFETY: ACTIVE is only written from this flow.
+    unsafe { *addr_of_mut!(ACTIVE) = false };
     show_home();
 }

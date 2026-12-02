@@ -30,9 +30,13 @@ pub struct Findings {
 }
 
 impl Findings {
+    pub fn has_import(&self, path: &[u8]) -> bool {
+        self.imports.iter().any(|p| p.as_slice() == path)
+    }
+
     /// Records an import path; returns whether it was new and listed.
     pub fn add_import(&mut self, path: &[u8]) -> bool {
-        if self.imports.iter().any(|p| p.as_slice() == path) {
+        if self.has_import(path) {
             return false;
         }
         if self.imports.len() == MAX_IMPORTS {

@@ -64,7 +64,12 @@ pub enum Leaf {
     MaxSend,
     SpendLimit,
     SpendPeriod,
-    Text(&'static str, u16),
+    /// The realm an `m_call` calls.
+    Realm,
+    /// The function an `m_call` calls.
+    Function,
+    /// The package an approver enables or rejects.
+    PkgTarget,
     Arg,
     AllowPath,
     ExpiresAt,
@@ -159,7 +164,7 @@ const SESSION_KEY: Node = Node::Typed(Typed::PubKey);
 
 static TYPE_ONLY: &[Entry] = &[req("@type", Node::Str(Leaf::TypeTag))];
 
-static FEE_COIN: &[Entry] = &[
+pub static FEE_COIN: &[Entry] = &[
     req("amount", Node::Str(Leaf::FeeAmount)),
     req("denom", Node::Str(Leaf::FeeDenom)),
 ];
@@ -233,9 +238,9 @@ static MSG_SEND: &[Entry] = &[
 static MSG_CALL: &[Entry] = &[
     opt("args", Node::Arr(&ARG_NODE, 1)),
     req("caller", SIGNER),
-    req("func", Node::Str(Leaf::Text("Function", rank::FUNC))),
+    req("func", Node::Str(Leaf::Function)),
     req("max_deposit", MAX_DEPOSIT),
-    req("pkg_path", Node::Str(Leaf::Text("Realm", rank::REALM))),
+    req("pkg_path", Node::Str(Leaf::Realm)),
     req("send", SEND),
 ];
 static MSG_ADD_PACKAGE: &[Entry] = &[
@@ -255,14 +260,15 @@ static MSG_ENABLE_PACKAGE: &[Entry] = &[
     req("approver", SIGNER),
     req("pkg_hash", Node::Str(Leaf::PkgHash)),
     req("pkg_height", Node::Str(Leaf::PkgHeight)),
-    req("pkg_path", Node::Str(Leaf::Text("Package", rank::PKG_PATH))),
+    req("pkg_path", Node::Str(Leaf::PkgTarget)),
 ];
 static MSG_REJECT_PACKAGE: &[Entry] = &[
-    req("pkg_path", Node::Str(Leaf::Text("Package", rank::PKG_PATH))),
+    req("pkg_path", Node::Str(Leaf::PkgTarget)),
     req("sender", SIGNER),
 ];
 static MSG_CREATE_SESSION: &[Entry] = &[
-    opt("allow_paths", Node::Arr(&ALLOW_PATH_NODE, 1)),
+    // amino omits an empty list, but gno refuses a session without one.
+    req("allow_paths", Node::Arr(&ALLOW_PATH_NODE, 1)),
     req("creator", SIGNER),
     req("expires_at", Node::Str(Leaf::ExpiresAt)),
     req("session_key", SESSION_KEY),

@@ -17,10 +17,10 @@ It is intentionally lightweight, focusing on what is strictly necessary to write
 
 The `application_client` package contains:
 
-- `gno_command_sender.py` — APDU encoding and transmission, status words
+- `gno_command_sender.py` — APDU encoding and transmission, and every status word of `docs/APDU.md`
 - `gno_response_unpacker.py` — Functions to decode responses from the app
 - `navigation.py` — Device navigation shared by tests, such as toggling settings
-- `utils.py` — Test vectors rendered by upstream gno, and tm2 signature verification
+- `utils.py` — Loading of the test vectors (`tests/vectors`, written by `tools/vectors`), and tm2 signature verification
 - `py.typed` — Marker file for type checkers (e.g. `mypy`)
 
 ## How to Use

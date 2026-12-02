@@ -6,6 +6,7 @@
 
 pub mod encoding;
 pub mod json;
+pub mod rules;
 mod schema;
 pub mod signdata;
 pub mod source;
@@ -13,6 +14,7 @@ pub mod source;
 use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write;
 
 use encoding::ADDRESS_LEN;
 use json::{Lexer, Sink};
@@ -105,6 +107,16 @@ const IMPORT_LABEL: &str = "Import";
 const ADDRESS_LABEL: &str = "Address in code";
 const FILE_LABEL: &str = "File";
 const YOU_SUFFIX: &str = " (you)";
+const GAS_LABEL: &str = "Gas limit";
+/// Appended to a session's call entry, which gno also matches against every
+/// realm below the one it names.
+const SUBPATHS_SUFFIX: &str = " and realms below it";
+/// Names holding an uppercase letter that one package may have. Only they
+/// can differ from another name by case alone, which gno refuses.
+const MAX_UPPERCASE_NAMES: usize = 16;
+const NAME_DIGEST_LEN: usize = 8;
+const FILE_SIZE_PREFIX: &str = " (";
+const FILE_SIZE_SUFFIX: &str = " bytes)";
 
 /// Review bytes a field costs: its label, its value and a separator each.
 fn field_cost(name: &str, value_len: usize) -> usize {
@@ -141,6 +153,7 @@ struct MessageState {
     kind: Option<MessageKind>,
     start: usize,
     arg_index: u16,
+    allow_paths: usize,
     seen_max_send: bool,
     seen_spend_limit: bool,
     seen_spend_period: bool,
@@ -157,6 +170,8 @@ struct PackageState<H: Hashes> {
     pending: Option<Findings>,
     found: Findings,
     listed: Vec<String>,
+    /// Digests of the lowercased names that hold an uppercase letter.
+    folded: Vec<[u8; NAME_DIGEST_LEN]>,
     prev_name: [u8; MAX_FILE_NAME_LEN],
     prev_name_len: usize,
     files: u32,
@@ -179,6 +194,7 @@ pub struct Parser<H: Hashes> {
     messages: usize,
     message: MessageState,
     chain_id: String,
+    chain_id_len: usize,
     /// Whether `account_number` is zero, as a sign-data document needs.
     account_zero: bool,
     fee: String,
@@ -205,6 +221,7 @@ impl<H: Hashes> Parser<H> {
             messages: 0,
             message: MessageState::default(),
             chain_id: String::new(),
+            chain_id_len: 0,
             account_zero: false,
             fee: String::new(),
             fee_amount: 0,
@@ -254,17 +271,25 @@ impl<H: Hashes> Parser<H> {
 
     fn finish_transaction(&mut self) -> Result<(), Error> {
         if self.messages > 1 {
+            // At most MAX_MESSAGES, so one digit: charged before the labels
+            // are allocated.
+            const NUMBERED: &str = "Message N";
+            const _: () = assert!(MAX_MESSAGES < 10);
+            let grown: usize = self
+                .review
+                .fields
+                .iter()
+                .filter(|f| f.rank == schema::rank::TYPE)
+                .map(|f| NUMBERED.len() - f.name.len())
+                .sum();
+            self.charge(grown)?;
             let mut n = 0;
-            let mut grown = 0;
             for f in self.review.fields.iter_mut() {
                 if f.rank == schema::rank::TYPE {
                     n += 1;
-                    let name = alloc::format!("Message {}", n);
-                    grown += name.len() - f.name.len();
-                    f.name = Cow::Owned(name);
+                    f.name = Cow::Owned(alloc::format!("Message {}", n));
                 }
             }
-            self.charge(grown)?;
         }
         // The sequence comes first, to tell transactions apart at a glance,
         // then the signer: the host picks the derivation path, so the user
@@ -287,7 +312,7 @@ impl<H: Hashes> Parser<H> {
             self.push_charged(Cow::Borrowed("Fee"), fee, 0)?;
         }
         let gas = core::mem::take(&mut self.gas);
-        self.push_charged(Cow::Borrowed("Gas limit"), gas, 0)?;
+        self.push_charged(Cow::Borrowed(GAS_LABEL), gas, 0)?;
         let chain_id = core::mem::take(&mut self.chain_id);
         self.push_charged(Cow::Borrowed("Chain ID"), chain_id, 0)?;
         Ok(())
@@ -377,7 +402,7 @@ impl<H: Hashes> Parser<H> {
     /// Takes the node the current value must match, refusing a second value.
     fn take_expected(&mut self) -> Result<Node, Error> {
         if let Some(Frame::Array { elem, count, .. }) = self.top() {
-            *count += 1;
+            *count = count.checked_add(1).ok_or(Error::ReviewTooLarge)?;
             return Ok(**elem);
         }
         self.expect.take().ok_or(Error::Syntax)
@@ -399,6 +424,7 @@ impl<H: Hashes> Parser<H> {
                 if v.is_empty() {
                     return Err(Error::InvalidValue);
                 }
+                self.chain_id_len = v.len();
                 self.chain_id = self.defer_display("Chain ID", &v)?;
             }
             Leaf::SignDataType => return self.end_sign_data_type(&v),
@@ -406,10 +432,12 @@ impl<H: Hashes> Parser<H> {
                 self.account_zero = encoding::parse_u64(&v)? == 0;
             }
             Leaf::Sequence => {
-                if encoding::parse_u64(&v)? != 0 && self.review.off_chain {
+                let sequence = encoding::parse_u64(&v)?;
+                if !self.review.off_chain {
+                    self.sequence = self.defer_display("Sequence", &v)?;
+                } else if sequence != 0 {
                     return Err(Error::InvalidValue);
                 }
-                self.sequence = self.defer_display("Sequence", &v)?;
             }
             Leaf::Memo => {
                 if !v.is_empty() {
@@ -417,8 +445,10 @@ impl<H: Hashes> Parser<H> {
                 }
             }
             Leaf::Gas => {
-                encoding::parse_i64_nonneg(&v)?;
-                self.gas = self.defer_display("Gas limit", &v)?;
+                if encoding::parse_i64_nonneg(&v)? > rules::MAX_GAS {
+                    return Err(Error::InvalidNumber);
+                }
+                self.gas = self.defer_display(GAS_LABEL, &v)?;
             }
             Leaf::FeeAmount => {
                 // tm2 renders a zero fee as an empty list, never as a coin.
@@ -429,58 +459,45 @@ impl<H: Hashes> Parser<H> {
                 }
             }
             Leaf::FeeDenom => {
-                // A tm2 fee is a single coin.
-                if !self.fee.is_empty() {
-                    return Err(Error::InvalidCoins);
-                }
+                let len = encoding::amount_len(self.fee_amount, &v)?;
+                self.charge(field_cost("Fee", len))?;
                 let mut fee = String::new();
                 encoding::write_amount(&mut fee, self.fee_amount, &v)?;
-                self.charge(field_cost("Fee", fee.len()))?;
                 self.fee = fee;
             }
             Leaf::Signer => self.signer_field(&v)?,
             Leaf::Address(label, r) => {
                 encoding::validate_address(&v)?;
+                // gno's MsgSend refuses the zero address as a missing recipient.
+                if encoding::is_zero_address(&v) {
+                    return Err(Error::InvalidAddress);
+                }
                 self.push_display(label, &v, r)?;
             }
-            Leaf::Coins { label, empty, rank } => match (encoding::format_coins(&v)?, empty) {
-                (Some(s), _) => self.push(label, s, rank)?,
-                (None, Some(text)) => self.push(label, String::from(text), rank)?,
-                (None, None) => return Err(Error::InvalidCoins),
-            },
+            Leaf::Coins { label, empty, rank } => self.push_coins(label, &v, empty, rank)?,
             Leaf::MaxDeposit => {
                 // gno reads only the ugnot amount and substitutes the chain
                 // default when it is zero, so any other form would display a
                 // cap that is not the one enforced.
-                let s = if v.is_empty() {
-                    String::from("Chain default")
-                } else {
-                    let (amount, denom) = encoding::parse_coin(&v)?;
-                    if denom != b"ugnot" {
-                        return Err(Error::InvalidCoins);
-                    }
-                    let mut s = String::new();
-                    encoding::write_amount(&mut s, amount, denom)?;
-                    s
-                };
-                self.push("Max deposit", s, rank::MAX_DEPOSIT)?;
+                if !v.is_empty() && encoding::parse_coin(&v)?.1 != b"ugnot" {
+                    return Err(Error::InvalidCoins);
+                }
+                self.push_coins("Max deposit", &v, Some("Chain default"), rank::MAX_DEPOSIT)?;
             }
             Leaf::MaxSend => {
                 self.message.seen_max_send = true;
                 // amino omits an empty cap, so a present one holds coins.
-                let s = encoding::format_coins(&v)?.ok_or(Error::InvalidCoins)?;
-                self.push("Max send", s, rank::MAX_SEND)?;
+                self.push_coins("Max send", &v, None, rank::MAX_SEND)?;
             }
             Leaf::SpendLimit => {
                 self.message.seen_spend_limit = true;
-                let s = encoding::format_coins(&v)?.ok_or(Error::InvalidCoins)?;
-                self.push("Spend limit", s, rank::SPEND_LIMIT)?;
+                self.push_coins("Spend limit", &v, None, rank::SPEND_LIMIT)?;
             }
             Leaf::SpendPeriod => {
                 self.message.seen_spend_period = true;
                 // amino omits a zero period, so a present one is positive.
                 let secs = encoding::parse_i64_nonneg(&v)?;
-                if secs == 0 {
+                if secs == 0 || secs > rules::MAX_SPEND_PERIOD {
                     return Err(Error::InvalidValue);
                 }
                 self.push(
@@ -489,7 +506,6 @@ impl<H: Hashes> Parser<H> {
                     rank::SPEND_PERIOD,
                 )?;
             }
-            Leaf::Text(label, r) => self.push_display(label, &v, r)?,
             Leaf::Origin => {
                 signdata::check_origin(&v)?;
                 self.push_display("Origin", &v, rank::ORIGIN)?;
@@ -511,19 +527,20 @@ impl<H: Hashes> Parser<H> {
                 encoding::push_display(&mut s, &v);
                 self.push_charged(Cow::Owned(name), s, rank::ARGS + n)?;
             }
-            Leaf::AllowPath => {
-                // gno's session wildcard denies only auth messages and
-                // m_addpkg, so it includes vm/run.
-                let warning = match v.as_slice() {
-                    b"*" => Some("Session may sign any message, scripts included"),
-                    b"vm/run" => Some("Session may run any script as you"),
-                    _ => None,
-                };
-                if let Some(text) = warning {
-                    self.review.runs_code = true;
-                    self.push("Warning", String::from(text), rank::WARNING)?;
+            Leaf::AllowPath => self.end_allow_path(&v)?,
+            Leaf::Realm => {
+                rules::check_realm_path(&v)?;
+                self.push_display("Realm", &v, rank::REALM)?;
+            }
+            Leaf::Function => {
+                rules::check_identifier(&v)?;
+                self.push_display("Function", &v, rank::FUNC)?;
+            }
+            Leaf::PkgTarget => {
+                if v.is_empty() {
+                    return Err(Error::InvalidValue);
                 }
-                self.push_display("Allowed", &v, rank::ALLOW_PATH)?;
+                self.push_display("Package", &v, rank::PKG_PATH)?;
             }
             Leaf::ExpiresAt => {
                 let ts = encoding::parse_i64_nonneg(&v)?;
@@ -572,22 +589,10 @@ impl<H: Hashes> Parser<H> {
                 )?;
             }
             Leaf::PkgName => {
-                if v.is_empty() {
-                    return Err(Error::InvalidValue);
-                }
+                rules::check_package_name(&v)?;
                 self.push_display("Package name", &v, rank::PKG_NAME)?;
             }
-            Leaf::PkgPath => {
-                if v.is_empty() {
-                    self.push(
-                        "Package",
-                        String::from("(assigned by chain)"),
-                        rank::PKG_PATH,
-                    )?;
-                } else {
-                    self.push_display("Package", &v, rank::PKG_PATH)?;
-                }
-            }
+            Leaf::PkgPath => self.end_package_path(&v)?,
             Leaf::PkgType => {
                 if v != b"MPUserAll" && v != b"MPUserProd" {
                     return Err(Error::InvalidValue);
@@ -606,8 +611,118 @@ impl<H: Hashes> Parser<H> {
         Ok(())
     }
 
-    /// Closes a package file: checks its order, extends the fingerprint, and
-    /// keeps what the review shows about it, charged before it is stored.
+    /// Shows a tm2 coin set, or what its absence means for the field; `None`
+    /// refuses an empty set. Charged before it is rendered.
+    fn push_coins(
+        &mut self,
+        label: &'static str,
+        coins: &[u8],
+        empty: Option<&'static str>,
+        rank: u16,
+    ) -> Result<(), Error> {
+        let Some(len) = encoding::coins_len(coins)? else {
+            let text = empty.ok_or(Error::InvalidCoins)?;
+            return self.push(label, String::from(text), rank);
+        };
+        self.charge(field_cost(label, len))?;
+        let rendered = encoding::format_coins(coins)?.ok_or(Error::InvalidCoins)?;
+        self.push_charged(Cow::Borrowed(label), rendered, rank)
+    }
+
+    /// Shows one entry of a session's allow-paths, with the warning it calls
+    /// for. gno accepts 1 to 8 entries of a fixed grammar.
+    fn end_allow_path(&mut self, entry: &[u8]) -> Result<(), Error> {
+        use rules::AllowPath;
+        use schema::rank;
+        self.message.allow_paths += 1;
+        if self.message.allow_paths > rules::MAX_ALLOW_PATHS {
+            return Err(Error::InvalidValue);
+        }
+        let grant = rules::parse_allow_path(entry)?;
+        // gno never lets a session sign auth messages, m_addpkg, m_enable_pkg
+        // or m_reject_pkg, so the wildcard is every other message.
+        let warning = match grant {
+            AllowPath::Wildcard => Some("Session may send coins, call any realm and run scripts"),
+            AllowPath::Run => Some("Session may run any script as you"),
+            AllowPath::CallsUnder | AllowPath::MessageType => None,
+        };
+        if let Some(text) = warning {
+            self.review.runs_code = true;
+            self.push("Warning", String::from(text), rank::WARNING)?;
+        }
+        let suffix = match grant {
+            AllowPath::CallsUnder => SUBPATHS_SUFFIX,
+            _ => "",
+        };
+        const LABEL: &str = "Allowed";
+        self.charge(field_cost(
+            LABEL,
+            encoding::display_len(entry) + suffix.len(),
+        ))?;
+        let mut s = String::new();
+        encoding::push_display(&mut s, entry);
+        s.push_str(suffix);
+        self.push_charged(Cow::Borrowed(LABEL), s, rank::ALLOW_PATH)
+    }
+
+    /// Shows where a package goes. A deployment names its path. A script's
+    /// path is set by the chain, which accepts none or the caller's reserved
+    /// one.
+    fn end_package_path(&mut self, path: &[u8]) -> Result<(), Error> {
+        use schema::rank;
+        const LABEL: &str = "Package";
+        if self.message.kind != Some(MessageKind::Run) {
+            if path.is_empty() {
+                return Err(Error::InvalidValue);
+            }
+            rules::check_package_path(path)?;
+            return self.push_display(LABEL, path, rank::PKG_PATH);
+        }
+        if path.is_empty() {
+            return self.push(LABEL, String::from("(assigned by chain)"), rank::PKG_PATH);
+        }
+        const PREFIX: &[u8] = b"gno.land/e/";
+        const SUFFIX: &[u8] = b"/run";
+        let caller = path
+            .strip_prefix(PREFIX)
+            .and_then(|rest| rest.strip_suffix(SUFFIX));
+        if caller != Some(self.signer.as_slice()) {
+            return Err(Error::InvalidValue);
+        }
+        self.push_display(LABEL, path, rank::PKG_PATH)
+    }
+
+    /// Refuses a file name that differs from an earlier one by case alone, as
+    /// gno does. Names sort bytewise, so the one holding uppercase letters
+    /// comes first: those are remembered by digest, and the others compared.
+    fn check_case_collision(pkg: &mut PackageState<H>, name: &[u8]) -> Result<(), Error> {
+        let has_upper = name.iter().any(u8::is_ascii_uppercase);
+        if !has_upper && pkg.folded.is_empty() {
+            return Ok(());
+        }
+        let mut folded = [0u8; rules::MAX_NAME_LEN];
+        let folded = &mut folded[..name.len()];
+        folded.copy_from_slice(name);
+        folded.make_ascii_lowercase();
+        let mut hash = H::Sha256::new();
+        hash.update(folded);
+        let mut digest = [0u8; NAME_DIGEST_LEN];
+        digest.copy_from_slice(&hash.finalize()[..NAME_DIGEST_LEN]);
+        if pkg.folded.contains(&digest) {
+            return Err(Error::InvalidValue);
+        }
+        if has_upper {
+            if pkg.folded.len() == MAX_UPPERCASE_NAMES {
+                return Err(Error::ReviewTooLarge);
+            }
+            pkg.folded.push(digest);
+        }
+        Ok(())
+    }
+
+    /// Closes a package file: checks its name and order, extends the
+    /// fingerprint, and keeps what the review shows about it, charged before
+    /// it is stored.
     fn end_file_name(&mut self, name: &[u8]) -> Result<(), Error> {
         let signer = self.signer;
         let pkg = self.package.as_mut().ok_or(Error::Syntax)?;
@@ -615,6 +730,8 @@ impl<H: Hashes> Parser<H> {
         if name.is_empty() || (pkg.files > 0 && name <= prev) {
             return Err(Error::UnsortedFiles);
         }
+        rules::check_file_name(name)?;
+        Self::check_case_collision(pkg, name)?;
         // Each file contributes len(name) || name || SHA256(body); see
         // docs/APDU.md for the full fingerprint definition.
         pkg.fingerprint.update(&(name.len() as u32).to_be_bytes());
@@ -622,37 +739,55 @@ impl<H: Hashes> Parser<H> {
         pkg.fingerprint.update(&pkg.body_hash);
         pkg.prev_name[..name.len()].copy_from_slice(name);
         pkg.prev_name_len = name.len();
-        pkg.files += 1;
+        pkg.files = pkg.files.checked_add(1).ok_or(Error::ReviewTooLarge)?;
 
-        let mut cost = 0;
+        // What this file adds to the review is measured and charged first,
+        // and only then copied into the package's lists.
         let findings = pkg.pending.take().ok_or(Error::Syntax)?;
-        if source::executes(name) {
+        let counts = source::executes(name);
+        let mut cost = 0;
+        if counts {
+            let mut room = source::MAX_IMPORTS - pkg.found.imports.len();
             for path in &findings.imports {
-                if pkg.found.add_import(path) {
+                if room > 0 && !pkg.found.has_import(path) {
+                    room -= 1;
                     cost += field_cost(IMPORT_LABEL, encoding::display_len(path));
                 }
             }
+            let mut room = source::MAX_ADDRESSES - pkg.found.addresses.len();
             for addr in &findings.addresses {
-                if pkg.found.add_address(addr) {
+                if room > 0 && !pkg.found.addresses.contains(addr) {
+                    room -= 1;
                     let you = if *addr == signer { YOU_SUFFIX.len() } else { 0 };
                     cost += field_cost(ADDRESS_LABEL, encoding::ADDRESS_LEN + you);
                 }
+            }
+        }
+        let body_len = pkg.body_len;
+        let listed = pkg.listed.len() < MAX_LISTED_FILES;
+        if listed {
+            let size =
+                encoding::decimal_len(body_len) + FILE_SIZE_PREFIX.len() + FILE_SIZE_SUFFIX.len();
+            cost += field_cost(FILE_LABEL, encoding::display_len(name) + size);
+        }
+        self.charge(cost)?;
+
+        let pkg = self.package.as_mut().ok_or(Error::Syntax)?;
+        if counts {
+            for path in &findings.imports {
+                pkg.found.add_import(path);
+            }
+            for addr in &findings.addresses {
+                pkg.found.add_address(addr);
             }
             pkg.found.more_imports |= findings.more_imports;
             pkg.found.more_addresses |= findings.more_addresses;
             pkg.found.long_import |= findings.long_import;
         }
-        let size = alloc::format!(" ({} bytes)", pkg.body_len);
-        let listed = pkg.listed.len() < MAX_LISTED_FILES;
         if listed {
-            cost += field_cost(FILE_LABEL, encoding::display_len(name) + size.len());
-        }
-        self.charge(cost)?;
-        if listed {
-            let pkg = self.package.as_mut().ok_or(Error::Syntax)?;
             let mut s = String::new();
             encoding::push_display(&mut s, name);
-            s.push_str(&size);
+            let _ = write!(s, "{}{}{}", FILE_SIZE_PREFIX, body_len, FILE_SIZE_SUFFIX);
             pkg.listed.push(s);
         }
         Ok(())
@@ -696,6 +831,9 @@ impl<H: Hashes> Parser<H> {
         if !fixed {
             return Err(Error::InvalidValue);
         }
+        // The gas is fixed and not shown, so it costs the review nothing.
+        self.review_bytes -= field_cost(GAS_LABEL, self.gas.len());
+        self.gas = String::new();
         let Some(Frame::Object {
             entries,
             next,
@@ -742,6 +880,10 @@ impl<H: Hashes> Parser<H> {
         if is_message {
             // A sign-data document holds its one message and nothing else.
             if self.review.off_chain {
+                return Err(Error::InvalidValue);
+            }
+            // No chain has a longer ID, so no transaction can name one.
+            if self.chain_id_len > rules::MAX_CHAIN_ID_LEN {
                 return Err(Error::InvalidValue);
             }
             let info = info.ok_or(Error::Syntax)?;
@@ -890,6 +1032,14 @@ impl<H: Hashes> Sink for Parser<H> {
             Node::Typed(kind) => (schema::tag_entries(kind), Some(kind)),
             _ => return Err(Error::UnexpectedType),
         };
+        // A tm2 fee is a single coin: a second one is refused as it opens.
+        if core::ptr::eq(entries, schema::FEE_COIN) {
+            if let Some(Frame::Array { count, .. }) = self.top() {
+                if *count > 1 {
+                    return Err(Error::InvalidCoins);
+                }
+            }
+        }
         let scope = match (entries, typed) {
             (_, Some(Typed::Message)) => Scope::Message,
             (e, _) if core::ptr::eq(e, schema::PACKAGE) => Scope::Package,
@@ -909,6 +1059,7 @@ impl<H: Hashes> Sink for Parser<H> {
                 pending: None,
                 found: Findings::default(),
                 listed: Vec::new(),
+                folded: Vec::new(),
                 prev_name: [0; MAX_FILE_NAME_LEN],
                 prev_name_len: 0,
                 files: 0,
@@ -1014,8 +1165,9 @@ impl<H: Hashes> Sink for Parser<H> {
         match self.leaf {
             Some(Leaf::FileBody) => {
                 let pkg = self.package.as_mut().ok_or(Error::Syntax)?;
-                pkg.bytes += bytes.len() as u64;
-                pkg.body_len += bytes.len() as u64;
+                let len = bytes.len() as u64;
+                pkg.bytes = pkg.bytes.checked_add(len).ok_or(Error::ReviewTooLarge)?;
+                pkg.body_len = pkg.body_len.checked_add(len).ok_or(Error::ReviewTooLarge)?;
                 pkg.body.as_mut().ok_or(Error::Syntax)?.update(bytes);
                 pkg.scanner.as_mut().ok_or(Error::Syntax)?.feed(bytes);
                 Ok(())

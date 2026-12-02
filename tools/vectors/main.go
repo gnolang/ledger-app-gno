@@ -93,12 +93,24 @@ const cosmjsSignDataPayload = `{"account_number":"0","chain_id":"gnoland-1","fee
 	`"msgs":[{"type":"sign/MsgSignData","value":{"data":"Sign in to \u003cgno.land\u003e \u0026 \"Gnoland\"\npath: C:\\gno\nnonce: 9UQVko4o",` +
 	`"origin":"https://gno.land","purpose":"auth/SignIn","signer":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"}}],"sequence":"0"}`
 
+// account is a key gno derives from the mnemonic, for the device to match.
+type account struct {
+	Path    string `json:"path"`
+	PubKey  string `json:"pubkey"`
+	Address string `json:"address"`
+}
+
 type output struct {
-	Mnemonic string   `json:"mnemonic"`
-	Path     string   `json:"path"`
-	PubKey   string   `json:"pubkey"`
-	Address  string   `json:"address"`
-	Vectors  []vector `json:"vectors"`
+	Mnemonic string `json:"mnemonic"`
+	Path     string `json:"path"`
+	PubKey   string `json:"pubkey"`
+	Address  string `json:"address"`
+	// Accounts are other paths of the same mnemonic, with distinct account
+	// and index numbers so that swapping the two is caught.
+	Accounts []account `json:"accounts"`
+	// SessionKeyAddress is the address of the key the session vectors delegate to.
+	SessionKeyAddress string   `json:"session_key_address"`
+	Vectors           []vector `json:"vectors"`
 }
 
 func main() {
@@ -246,10 +258,19 @@ func main() {
 	}
 
 	out := output{
-		Mnemonic: speculosMnemonic,
-		Path:     derivationPath,
-		PubKey:   hex.EncodeToString(pub[:]),
-		Address:  signer.String(),
+		Mnemonic:          speculosMnemonic,
+		Path:              derivationPath,
+		PubKey:            hex.EncodeToString(pub[:]),
+		Address:           signer.String(),
+		SessionKeyAddress: sessionKey.Address().String(),
+	}
+	for _, path := range []string{"44'/118'/1'/0/2", "44'/118'/2'/0/1", "44'/118'/2147483647'/0/2147483647"} {
+		derived, err := hd.DerivePrivateKeyForPath(master, chainCode, path)
+		if err != nil {
+			panic(err)
+		}
+		p := secp256k1.PrivKeySecp256k1(derived).PubKey().(secp256k1.PubKeySecp256k1)
+		out.Accounts = append(out.Accounts, account{path, hex.EncodeToString(p[:]), p.Address().String()})
 	}
 	for _, c := range cases {
 		bz, err := std.GetSignaturePayload(std.SignDoc{
