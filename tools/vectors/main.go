@@ -201,12 +201,12 @@ func main() {
 		{"send", std.NewFee(100000, std.NewCoin("ugnot", 1000)), "", []std.Msg{
 			bank.MsgSend{FromAddress: signer, ToAddress: other, Amount: ugnot(1234567)},
 		}},
-		{"send_zero_fee_memo", std.NewFee(100000, std.Coin{}), "thanks", []std.Msg{
+		{"send_memo", std.NewFee(100000, std.NewCoin("ugnot", 1000)), "thanks", []std.Msg{
 			bank.MsgSend{FromAddress: signer, ToAddress: other, Amount: ugnot(1)},
 		}},
 		// Every class of character Go's JSON encoder escapes, plus raw
 		// Unicode. gno refuses a payload holding invalid UTF-8.
-		{"memo_escapes", std.NewFee(100000, std.Coin{}), "q\"b\\ \b\t\n\f\r \x00\x1f \x7f <a&b> \u2028\u2029 é😀 \ufffd", []std.Msg{
+		{"memo_escapes", std.NewFee(100000, std.NewCoin("ugnot", 1000)), "q\"b\\ \b\t\n\f\r \x00\x1f \x7f <a&b> \u2028\u2029 é😀 \ufffd", []std.Msg{
 			bank.MsgSend{FromAddress: signer, ToAddress: other, Amount: ugnot(1)},
 		}},
 		{"call", std.NewFee(2000000, std.NewCoin("ugnot", 1000000)), "", []std.Msg{
@@ -244,7 +244,7 @@ func main() {
 			vm.MsgAddPackage{Creator: signer, Package: pkg, MaxDeposit: ugnot(10000000)},
 		}},
 		{"run", std.NewFee(5000000, std.NewCoin("ugnot", 5000000)), "", []std.Msg{
-			vm.MsgRun{Caller: signer, Package: run},
+			vm.MsgRun{Caller: signer, Package: run, Send: ugnot(1000000)},
 		}},
 		{"run_max_send", std.NewFee(5000000, std.NewCoin("ugnot", 5000000)), "", []std.Msg{
 			vm.MsgRun{Caller: signer, Package: run, MaxSend: ugnot(250000)},

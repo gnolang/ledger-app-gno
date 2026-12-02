@@ -4,7 +4,8 @@ name: Host-side parser tests
 # for the host and replays the payloads in tests/vectors, which tools/vectors
 # renders with upstream gno. The second job fails if those vectors drift from
 # what the pinned gno version produces, or if tools/fingerprint disagrees with
-# the fingerprints the parser shows for them.
+# the fingerprints the parser shows for them. The third tests the script that
+# bundles the sideload installers.
 
 on:
   workflow_call:
@@ -53,3 +54,10 @@ jobs:
       # against the fingerprints the device parser yields for the vectors.
       - run: go vet ./... && go test ./...
         working-directory: tools/fingerprint
+
+  sideload:
+    name: Installer bundle tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -m unittest discover -s tools/sideload -p "test_*.py"

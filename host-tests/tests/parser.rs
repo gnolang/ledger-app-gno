@@ -143,9 +143,9 @@ fn send_review() {
 }
 
 #[test]
-fn zero_fee_and_memo() {
+fn memo_is_shown_before_the_fee() {
     let v = vectors();
-    let r = parse(&v.address, &case(&v, "send_zero_fee_memo")).unwrap();
+    let r = parse(&v.address, &case(&v, "send_memo")).unwrap();
     assert_eq!(
         fields(&r),
         pairs(&[
@@ -153,7 +153,7 @@ fn zero_fee_and_memo() {
             ("To", "g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"),
             ("Amount", "0.000001 GNOT"),
             ("Memo", "thanks"),
-            ("Fee", "None"),
+            ("Fee", "0.001 GNOT"),
             ("Gas limit", "100000"),
             ("Chain ID", "test-chain"),
         ])
@@ -297,8 +297,12 @@ fn package_messages_are_blind_with_fingerprint() {
     }
     let f = fields(&parse(&v.address, &case(&v, "addpkg")).unwrap());
     assert_eq!(
-        f[1..9],
+        f[1..10],
         pairs(&[
+            (
+                "Warning",
+                "Chain may charge a submission fee not shown here"
+            ),
             ("Package", "gno.land/r/demo/hello"),
             ("Package name", "hello"),
             ("Imports", "None"),
@@ -319,10 +323,10 @@ fn package_messages_are_blind_with_fingerprint() {
     );
 }
 
-/// The fields of a run's review from `Send` up to the transaction's own.
+/// The fields of a run's review from its send up to the transaction's own.
 fn run_amounts(address: &str, doc: &str) -> Vec<(String, String)> {
     let f = fields(&parse(address, doc).unwrap());
-    let start = f.iter().position(|(n, _)| n == "Send").unwrap();
+    let start = f.iter().position(|(n, _)| n == "Send to self").unwrap();
     let end = f.iter().position(|(n, _)| n == "Fee").unwrap();
     f[start..end].to_vec()
 }
@@ -336,7 +340,7 @@ fn run_shows_what_the_script_may_send() {
     assert_eq!(
         run_amounts(&v.address, &uncapped),
         pairs(&[
-            ("Send", "None"),
+            ("Send to self", "1 GNOT"),
             ("Max send", "None (cannot send coins)"),
             ("Max deposit", "Chain default"),
         ])
@@ -344,7 +348,7 @@ fn run_shows_what_the_script_may_send() {
     assert_eq!(
         run_amounts(&v.address, &case(&v, "run_max_send")),
         pairs(&[
-            ("Send", "None"),
+            ("Send to self", "None"),
             ("Max send", "0.25 GNOT"),
             ("Max deposit", "Chain default"),
         ])
@@ -397,7 +401,9 @@ fn fingerprints_match_the_host_command() {
             assert_eq!(field.value, reference_fingerprint(doc), "{name}");
         }
     }
-    assert_eq!((packages, golden.len()), (5, 5));
+    // Every golden entry names a vector that carries a package.
+    assert_eq!(packages, golden.len());
+    assert!(packages > 0);
 }
 
 /// The package fields of a single-message review, between the type and `Send`.
@@ -417,6 +423,10 @@ fn package_review_highlights_executed_source() {
     assert_eq!(
         package_fields(&v.address, &doc),
         pairs(&[
+            (
+                "Warning",
+                "Chain may charge a submission fee not shown here"
+            ),
             ("Package", "gno.land/r/demo/tipjar"),
             ("Package name", "tipjar"),
             ("Import", "strings"),
@@ -455,8 +465,12 @@ fn package_review_announces_what_it_cannot_list() {
     let r = parse(&v.address, &doc).unwrap();
     let f = fields(&r);
     assert_eq!(
-        f[1..3],
+        f[1..4],
         pairs(&[
+            (
+                "Warning",
+                "Chain may charge a submission fee not shown here"
+            ),
             ("Warning", "Over 16 imports, not all shown"),
             ("Warning", "Over 8 addresses in code, not all shown"),
         ])[..]
@@ -540,10 +554,41 @@ fn source_scanner_resists_evasion() {
     );
     assert_eq!(addrs, vec![treasurer.to_string(), me.clone()]);
 
+    // In a string, an address stands alone beside punctuation of any script.
+    // In code, non-ASCII letters make it part of a longer identifier.
+    let found = "g1cp40l329cp2w8xzgr5v8u2r7nxmjxgq6k0da9d";
+    for text in [
+        format!("\u{2014}{found}\u{2014}"),
+        format!("\u{201c}{found}\u{201d}"),
+        format!("\u{e9}{found}"),
+    ] {
+        let (_, addrs) = highlights(&v, &format!("package tipjar\\nvar x = \\\"{text}\\\"\\n"));
+        assert_eq!(addrs[0], found, "{text}");
+        let (_, addrs) = highlights(&v, &format!("package tipjar\\nvar x = `{text}`\\n"));
+        assert_eq!(addrs[0], found, "{text}");
+    }
+    let (_, addrs) = highlights(&v, &format!("package tipjar\\nvar \u{e9}{found} = 1\\n"));
+    assert_eq!(addrs, vec![treasurer.to_string(), me.clone()]);
+
     // An import path too long to show refuses the transaction.
     let long = "p".repeat(host_tests::tx::source::MAX_IMPORT_LEN + 1);
     let doc = with_render_body(&v, &format!("package tipjar\\nimport \\\"{long}\\\"\\n"));
     assert_eq!(parse(&v.address, &doc).err(), Some(Error::ValueTooLong));
+    // It is refused as the file's name closes, not when the package ends.
+    let closes = doc.find("\"name\":\"render.gno\"").unwrap() + "\"name\":\"render.gno\"".len();
+    let mut p = Parser::<HostHashes>::new(signer(&v.address));
+    assert_eq!(p.feed(&doc.as_bytes()[..closes - 1]), Ok(()));
+    assert_eq!(
+        p.feed(&doc.as_bytes()[closes - 1..closes]),
+        Err(Error::ValueTooLong)
+    );
+    // In a file the chain does not execute, it is of no consequence.
+    let test_file = case(&v, "addpkg_highlights").replacen(
+        "import \\\"testing\\\"",
+        &format!("import \\\"{long}\\\""),
+        1,
+    );
+    assert!(parse(&v.address, &test_file).is_ok());
     let fits = "p".repeat(host_tests::tx::source::MAX_IMPORT_LEN);
     let (imports, _) = highlights(&v, &format!("package tipjar\\nimport \\\"{fits}\\\"\\n"));
     assert_eq!(imports, expect_imports(&[&fits]));
@@ -731,8 +776,7 @@ fn rejects_hostile_payloads() {
 #[test]
 fn display_escapes_unprintable_bytes() {
     let v = vectors();
-    let doc = case(&v, "send_zero_fee_memo")
-        .replace("\"memo\":\"thanks\"", "\"memo\":\"a\\nb\\\\c\u{e9}\"");
+    let doc = case(&v, "send_memo").replace("\"memo\":\"thanks\"", "\"memo\":\"a\\nb\\\\c\u{e9}\"");
     let f = fields(&parse(&v.address, &doc).unwrap());
     let memo = f.iter().find(|(n, _)| n == "Memo").unwrap();
     assert_eq!(memo.1, "a\\x0ab\\\\c\\xc3\\xa9");
@@ -742,8 +786,7 @@ fn display_escapes_unprintable_bytes() {
 fn rejects_oversized_values_instead_of_truncating() {
     let v = vectors();
     let long = "x".repeat(host_tests::tx::MAX_VALUE_LEN + 1);
-    let doc = case(&v, "send_zero_fee_memo")
-        .replace("\"memo\":\"thanks\"", &format!("\"memo\":\"{long}\""));
+    let doc = case(&v, "send_memo").replace("\"memo\":\"thanks\"", &format!("\"memo\":\"{long}\""));
     assert_eq!(parse(&v.address, &doc).err(), Some(Error::ValueTooLong));
 }
 
@@ -800,7 +843,7 @@ fn review_near_memory_limit_fits() {
             .replace(dir, &format!("{dir}{}", "/x".repeat(padding)))
             .replace(
                 &format!("\"memo\":\"{}", "m".repeat(256)),
-                &format!("\"memo\":\"{}", "m".repeat(512)),
+                &format!("\"memo\":\"{}", "m".repeat(455)),
             )
     };
     assert_eq!(
@@ -845,8 +888,7 @@ fn every_transaction_review_starts_with_sequence_and_signer() {
 }
 
 fn memo_doc(v: &Vectors, memo_json: &str) -> String {
-    case(v, "send_zero_fee_memo")
-        .replace("\"memo\":\"thanks\"", &format!("\"memo\":\"{memo_json}\""))
+    case(v, "send_memo").replace("\"memo\":\"thanks\"", &format!("\"memo\":\"{memo_json}\""))
 }
 
 #[test]

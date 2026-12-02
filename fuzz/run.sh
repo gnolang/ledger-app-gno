@@ -23,13 +23,14 @@ cp -R "${repo}/tests/vectors" "${copy}/tests/"
 rm -rf "${copy}/fuzz/work" "${copy}/host-tests/target"
 
 python3 "${repo}/fuzz/make_corpus.py" "${repo}" "${work}/corpus"
-dict=()
-[[ "${target}" == fuzz_parser ]] && dict=("-dict=${copy}/fuzz/fuzz_parser.dict")
+args=(-max_total_time="${seconds}" -artifact_prefix="${work}/")
+if [[ "${target}" == fuzz_parser ]]; then
+  args+=("-dict=${copy}/fuzz/fuzz_parser.dict")
+fi
 
 # Put the toolchain first on PATH: cargo-fuzz calls `cargo` and `rustc` by name.
 PATH="$(dirname "$(rustup which cargo --toolchain "${toolchain}")"):${PATH}"
 export PATH
 
 cd "${copy}/fuzz"
-cargo fuzz run --fuzz-dir . "${target}" "${work}/corpus/${target}" -- \
-  -max_total_time="${seconds}" -artifact_prefix="${work}/" "${dict[@]}"
+cargo fuzz run --fuzz-dir . "${target}" "${work}/corpus/${target}" -- "${args[@]}"

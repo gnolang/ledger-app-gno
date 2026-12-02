@@ -57,6 +57,8 @@ pub enum Leaf {
         empty: Option<&'static str>,
         rank: u16,
     },
+    /// The coins a deployment hands to its package.
+    DeploySend,
     /// A VM message's storage-deposit cap. gno only reads its `ugnot` amount
     /// and falls back to the chain default when that is zero.
     MaxDeposit,
@@ -158,6 +160,13 @@ const SEND: Node = Node::Str(Leaf::Coins {
     empty: Some("None"),
     rank: rank::SEND,
 });
+/// A script's package address is its caller's, so what a run sends never
+/// leaves the account.
+const RUN_SEND: Node = Node::Str(Leaf::Coins {
+    label: "Send to self",
+    empty: Some("None"),
+    rank: rank::SEND,
+});
 const MAX_DEPOSIT: Node = Node::Str(Leaf::MaxDeposit);
 const SIGNER: Node = Node::Str(Leaf::Signer);
 const SESSION_KEY: Node = Node::Typed(Typed::PubKey);
@@ -247,14 +256,14 @@ static MSG_ADD_PACKAGE: &[Entry] = &[
     req("creator", SIGNER),
     req("max_deposit", MAX_DEPOSIT),
     req("package", Node::Obj(PACKAGE)),
-    req("send", SEND),
+    req("send", Node::Str(Leaf::DeploySend)),
 ];
 static MSG_RUN: &[Entry] = &[
     req("caller", SIGNER),
     req("max_deposit", MAX_DEPOSIT),
     opt("max_send", Node::Str(Leaf::MaxSend)),
     req("package", Node::Obj(PACKAGE)),
-    req("send", SEND),
+    req("send", RUN_SEND),
 ];
 static MSG_ENABLE_PACKAGE: &[Entry] = &[
     req("approver", SIGNER),

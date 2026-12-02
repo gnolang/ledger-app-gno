@@ -26,7 +26,7 @@ pub const MAX_VALUE_LEN: usize = 512;
 /// Upper bound on the review's total text, which NBGL copies once more. With
 /// `MAX_REVIEW_FIELDS`, sized so the largest review fits Nano X's 16 KiB heap.
 pub const MAX_REVIEW_BYTES: usize = 3072;
-pub const MAX_REVIEW_FIELDS: usize = 57;
+pub const MAX_REVIEW_FIELDS: usize = 58;
 pub const MAX_MESSAGES: usize = 8;
 /// Files named in a package review; the rest are counted.
 pub const MAX_LISTED_FILES: usize = 16;
@@ -157,6 +157,8 @@ struct MessageState {
     seen_max_send: bool,
     seen_spend_limit: bool,
     seen_spend_period: bool,
+    /// The deployment targets a pure package, which can hold no coins.
+    pure_package: bool,
 }
 
 struct PackageState<H: Hashes> {
@@ -176,6 +178,8 @@ struct PackageState<H: Hashes> {
     prev_name_len: usize,
     files: u32,
     bytes: u64,
+    /// A file the chain executes was seen.
+    executes: bool,
 }
 
 pub struct Parser<H: Hashes> {
@@ -305,12 +309,8 @@ impl<H: Hashes> Parser<H> {
             let memo = core::mem::take(&mut self.memo);
             self.push_charged(Cow::Borrowed("Memo"), memo, 0)?;
         }
-        if self.fee.is_empty() {
-            self.push("Fee", String::from("None"), 0)?;
-        } else {
-            let fee = core::mem::take(&mut self.fee);
-            self.push_charged(Cow::Borrowed("Fee"), fee, 0)?;
-        }
+        let fee = core::mem::take(&mut self.fee);
+        self.push_charged(Cow::Borrowed("Fee"), fee, 0)?;
         let gas = core::mem::take(&mut self.gas);
         self.push_charged(Cow::Borrowed(GAS_LABEL), gas, 0)?;
         let chain_id = core::mem::take(&mut self.chain_id);
@@ -348,9 +348,10 @@ impl<H: Hashes> Parser<H> {
         Ok(())
     }
 
-    /// Reserves review bytes for text about to be kept. Everything retained
-    /// for display is charged before it is rendered or stored, so a hostile
-    /// payload hits `ReviewTooLarge` instead of exhausting the heap.
+    /// Reserves review bytes for text about to be kept. Text whose length the
+    /// payload sets is charged before it is rendered or stored, so a hostile
+    /// payload hits `ReviewTooLarge` instead of exhausting the heap. Text of a
+    /// fixed, small size is rendered first and charged as it is pushed.
     fn charge(&mut self, bytes: usize) -> Result<(), Error> {
         self.review_bytes += bytes;
         if self.review_bytes > MAX_REVIEW_BYTES {
@@ -475,6 +476,14 @@ impl<H: Hashes> Parser<H> {
                 self.push_display(label, &v, r)?;
             }
             Leaf::Coins { label, empty, rank } => self.push_coins(label, &v, empty, rank)?,
+            Leaf::DeploySend => {
+                // gno refuses coins for a pure package, which could never
+                // spend them.
+                if self.message.pure_package && !v.is_empty() {
+                    return Err(Error::InvalidCoins);
+                }
+                self.push_coins("Send", &v, Some("None"), rank::SEND)?;
+            }
             Leaf::MaxDeposit => {
                 // gno reads only the ugnot amount and substitutes the chain
                 // default when it is zero, so any other form would display a
@@ -563,6 +572,11 @@ impl<H: Hashes> Parser<H> {
                     return Err(Error::InvalidEncoding);
                 }
                 let addr = encoding::encode_address(&H::hash160(&key));
+                // gno refuses a session key whose address is an account's, and
+                // the signer's account must exist to pay for the transaction.
+                if addr == self.signer {
+                    return Err(Error::InvalidValue);
+                }
                 let mut s = String::new();
                 encoding::push_display(&mut s, &addr);
                 self.push("Session key", s, rank::SESSION_KEY)?;
@@ -666,29 +680,30 @@ impl<H: Hashes> Parser<H> {
     }
 
     /// Shows where a package goes. A deployment names its path. A script's
-    /// path is set by the chain, which accepts none or the caller's reserved
-    /// one.
+    /// path is set by the chain: gno accepts none or the caller's reserved
+    /// one, and replaces both with that path under the chain's own domain.
     fn end_package_path(&mut self, path: &[u8]) -> Result<(), Error> {
         use schema::rank;
         const LABEL: &str = "Package";
-        if self.message.kind != Some(MessageKind::Run) {
-            if path.is_empty() {
+        if self.message.kind == Some(MessageKind::Run) {
+            const PREFIX: &[u8] = b"gno.land/e/";
+            const SUFFIX: &[u8] = b"/run";
+            let caller = path
+                .strip_prefix(PREFIX)
+                .and_then(|rest| rest.strip_suffix(SUFFIX));
+            if !path.is_empty() && caller != Some(self.signer.as_slice()) {
                 return Err(Error::InvalidValue);
             }
-            rules::check_package_path(path)?;
-            return self.push_display(LABEL, path, rank::PKG_PATH);
-        }
-        if path.is_empty() {
             return self.push(LABEL, String::from("(assigned by chain)"), rank::PKG_PATH);
         }
-        const PREFIX: &[u8] = b"gno.land/e/";
-        const SUFFIX: &[u8] = b"/run";
-        let caller = path
-            .strip_prefix(PREFIX)
-            .and_then(|rest| rest.strip_suffix(SUFFIX));
-        if caller != Some(self.signer.as_slice()) {
-            return Err(Error::InvalidValue);
-        }
+        self.message.pure_package = !rules::check_deploy_path(path)?;
+        // The name precedes the path and is plain ASCII, so the review holds
+        // it as written.
+        let name = self.review.fields[self.message.start..]
+            .iter()
+            .find(|f| f.rank == rank::PKG_NAME)
+            .ok_or(Error::Syntax)?;
+        rules::check_name_matches_path(name.value.as_bytes(), path)?;
         self.push_display(LABEL, path, rank::PKG_PATH)
     }
 
@@ -745,6 +760,14 @@ impl<H: Hashes> Parser<H> {
         // and only then copied into the package's lists.
         let findings = pkg.pending.take().ok_or(Error::Syntax)?;
         let counts = source::executes(name);
+        // gno refuses a script that carries test files.
+        if self.message.kind == Some(MessageKind::Run) && rules::is_test_file(name) {
+            return Err(Error::InvalidValue);
+        }
+        if counts && findings.long_import {
+            return Err(Error::ValueTooLong);
+        }
+        pkg.executes |= counts;
         let mut cost = 0;
         if counts {
             let mut room = source::MAX_IMPORTS - pkg.found.imports.len();
@@ -782,7 +805,6 @@ impl<H: Hashes> Parser<H> {
             }
             pkg.found.more_imports |= findings.more_imports;
             pkg.found.more_addresses |= findings.more_addresses;
-            pkg.found.long_import |= findings.long_import;
         }
         if listed {
             let mut s = String::new();
@@ -886,6 +908,10 @@ impl<H: Hashes> Parser<H> {
             if self.chain_id_len > rules::MAX_CHAIN_ID_LEN {
                 return Err(Error::InvalidValue);
             }
+            // tm2's Tx.ValidateBasic refuses a transaction without a fee coin.
+            if self.fee.is_empty() {
+                return Err(Error::InvalidCoins);
+            }
             let info = info.ok_or(Error::Syntax)?;
             self.messages += 1;
             if self.messages > MAX_MESSAGES {
@@ -899,12 +925,15 @@ impl<H: Hashes> Parser<H> {
             self.review.blind |= info.blind;
             self.review.runs_code |= info.blind;
             self.push("Type", String::from(info.title), schema::rank::TYPE)?;
-            if info.kind == MessageKind::Run {
-                self.push(
-                    "Warning",
-                    String::from("Script acts as your account. Only coin sends are capped"),
-                    schema::rank::WARNING,
-                )?;
+            let warning = match info.kind {
+                MessageKind::Run => Some("Script acts as your account. Only coin sends are capped"),
+                // A chain that parks submissions for approval may take a
+                // charge it sets itself, which no field of the message caps.
+                MessageKind::AddPackage => Some("Chain may charge a submission fee not shown here"),
+                _ => None,
+            };
+            if let Some(text) = warning {
+                self.push("Warning", String::from(text), schema::rank::WARNING)?;
             }
         }
         self.value.clear();
@@ -950,9 +979,6 @@ impl<H: Hashes> Parser<H> {
     /// out. Lists past their limit are announced, never silently cut.
     fn push_findings(&mut self, found: &Findings) -> Result<(), Error> {
         use schema::rank;
-        if found.long_import {
-            return Err(Error::ValueTooLong);
-        }
         if found.more_imports {
             self.push(
                 "Warning",
@@ -1000,6 +1026,10 @@ impl<H: Hashes> Parser<H> {
     fn end_package(&mut self) -> Result<(), Error> {
         use schema::rank;
         let pkg = self.package.take().ok_or(Error::Syntax)?;
+        // gno refuses a package with no file to execute.
+        if !pkg.executes {
+            return Err(Error::InvalidValue);
+        }
         self.push_findings(&pkg.found)?;
         let mut fp = String::new();
         encoding::push_hex(&mut fp, &pkg.fingerprint.finalize());
@@ -1064,6 +1094,7 @@ impl<H: Hashes> Sink for Parser<H> {
                 prev_name_len: 0,
                 files: 0,
                 bytes: 0,
+                executes: false,
             });
         }
         self.push_frame(Frame::Object {

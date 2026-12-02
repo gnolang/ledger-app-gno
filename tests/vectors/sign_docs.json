@@ -28,14 +28,14 @@
       "signature": "5a8f1fc68e83d7fe73b0b42a52a7a52ea6098e69d4a5994e1ae6b59f8eeb2f622fedec44539214db624ab0ac0227716d2fd91bb22297a89db253983dcdcb6da4"
     },
     {
-      "name": "send_zero_fee_memo",
-      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[],\"gas\":\"100000\"},\"memo\":\"thanks\",\"msgs\":[{\"@type\":\"/bank.MsgSend\",\"amount\":\"1ugnot\",\"from_address\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"to_address\":\"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5\"}],\"sequence\":\"3\"}",
-      "signature": "05cb86abeaeec8ea4b8d93e7178ba21fd12718ab827f53e61df8e0e53ce59ab71df192a3b0172c5431eccd2f5077f2b07ce68f0122e66fc8962aeb66ac350bbd"
+      "name": "send_memo",
+      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[{\"amount\":\"1000\",\"denom\":\"ugnot\"}],\"gas\":\"100000\"},\"memo\":\"thanks\",\"msgs\":[{\"@type\":\"/bank.MsgSend\",\"amount\":\"1ugnot\",\"from_address\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"to_address\":\"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5\"}],\"sequence\":\"3\"}",
+      "signature": "b40c33ae039bae481b7db429b492f9ab3df1d8b4bf562284a9c1fb509da86a161d42d1d0695b47bf4953ab64b3b5a567bf7eac0a720cc89b74cc4be87e176e18"
     },
     {
       "name": "memo_escapes",
-      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[],\"gas\":\"100000\"},\"memo\":\"q\\\"b\\\\ \\b\\t\\n\\f\\r \\u0000\\u001f  \\u003ca\\u0026b\\u003e \\u2028\\u2029 é😀 �\",\"msgs\":[{\"@type\":\"/bank.MsgSend\",\"amount\":\"1ugnot\",\"from_address\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"to_address\":\"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5\"}],\"sequence\":\"3\"}",
-      "signature": "75cb15dea4dbfeb202128a5beb08c33cbec84ad9d2405abd8e2a422706b7213020144b7476084eacf0ca267c37dae8a2711c72dc08b4eb11c12accff1a42f734"
+      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[{\"amount\":\"1000\",\"denom\":\"ugnot\"}],\"gas\":\"100000\"},\"memo\":\"q\\\"b\\\\ \\b\\t\\n\\f\\r \\u0000\\u001f  \\u003ca\\u0026b\\u003e \\u2028\\u2029 é😀 �\",\"msgs\":[{\"@type\":\"/bank.MsgSend\",\"amount\":\"1ugnot\",\"from_address\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"to_address\":\"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5\"}],\"sequence\":\"3\"}",
+      "signature": "b2b89726f2dc42d69bbc9c97f312a76e60076ecc4b11d0cfc4376724e1cce10a484ac011f903e1bb061b5f7e270d3d9d2d41e273f148805f78ed8046f75952b9"
     },
     {
       "name": "call",
@@ -94,8 +94,8 @@
     },
     {
       "name": "run",
-      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[{\"amount\":\"5000000\",\"denom\":\"ugnot\"}],\"gas\":\"5000000\"},\"memo\":\"\",\"msgs\":[{\"@type\":\"/vm.m_run\",\"caller\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"max_deposit\":\"\",\"package\":{\"files\":[{\"body\":\"package main\\n\\nfunc main() { println(\\\"hi\\\") }\\n\",\"name\":\"main.gno\"}],\"name\":\"main\",\"path\":\"gno.land/e/g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf/run\",\"type\":{\"@type\":\"/gno.MemPackageType\",\"value\":\"MPUserProd\"}},\"send\":\"\"}],\"sequence\":\"3\"}",
-      "signature": "c46fd604a2340055cd1cde0a0a9f4d800ea137a0703c5555a980a6e15ff218b45c8fac31c14aea18f59d10b8edf0379d966805900f5a3bade7ca5a94fd166274"
+      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[{\"amount\":\"5000000\",\"denom\":\"ugnot\"}],\"gas\":\"5000000\"},\"memo\":\"\",\"msgs\":[{\"@type\":\"/vm.m_run\",\"caller\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"max_deposit\":\"\",\"package\":{\"files\":[{\"body\":\"package main\\n\\nfunc main() { println(\\\"hi\\\") }\\n\",\"name\":\"main.gno\"}],\"name\":\"main\",\"path\":\"gno.land/e/g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf/run\",\"type\":{\"@type\":\"/gno.MemPackageType\",\"value\":\"MPUserProd\"}},\"send\":\"1000000ugnot\"}],\"sequence\":\"3\"}",
+      "signature": "a71b05c92a04d7570cad0c646ffa01eace2440c52d7716ee1eb7ff3d4fff33c227240b982712100ac91c690254527c5d37e0293941e8414b664578d4e3ea210b"
     },
     {
       "name": "run_max_send",

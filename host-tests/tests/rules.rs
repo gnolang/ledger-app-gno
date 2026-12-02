@@ -87,22 +87,34 @@ fn file_names_follow_gno() {
             "a.gno",
             "README.md",
             "readme.md",
-            "READ.me",
             "gnomod.toml",
+            "A-1_B.toml",
             "a_b-c.d_e.gno",
             "1.gno",
-            "A-1_B.txt",
-            "a.1234567",
             "LICENSE",
             "license",
             "LICENCE",
             "licence",
-            "README",
+            "LICENSE.txt",
+            "licence.txt",
+            "gno.mod",
+            "GNO.mod",
             &longest,
         ],
         &[
             "",
             "a",
+            // Well-formed names of a type gno does not store.
+            "README",
+            "READ.me",
+            "A-1_B.txt",
+            "a.1234567",
+            "a.go",
+            "a.gen.go",
+            "a.gno.txt",
+            "license.md.txt",
+            "gno.sum",
+            "gno",
             "Readme.md",
             "readme.MD",
             "README.",
@@ -126,8 +138,8 @@ fn package_names_and_paths_follow_gno() {
     let too_long = "a".repeat(rules::MAX_NAME_LEN + 1);
     each(
         rules::check_package_name,
-        &["a", "hello", "a_1", &longest],
-        &["", "1a", "_a", "Hello", "a-b", "a.b", &too_long],
+        &["ab", "hello", "a_1", "a_", &longest],
+        &["", "a", "1a", "_a", "Hello", "a-b", "a.b", &too_long],
     );
     let longest_path = format!("gno.land/r/{}", "a".repeat(rules::MAX_NAME_LEN - 11));
     let too_long_path = format!("gno.land/r/{}", "a".repeat(rules::MAX_NAME_LEN - 10));
@@ -447,13 +459,11 @@ fn a_package_goes_where_gno_puts_it() {
         Some(Error::InvalidValue)
     );
 
-    // A script runs at the caller's reserved path, which the chain sets.
+    // A script runs at the caller's reserved path under the chain's own
+    // domain, whichever of the two accepted paths the message carries.
     let reserved = format!(r#""path":"gno.land/e/{}/run""#, v.address);
     let r = parse(&v.address, &case(&v, "run")).unwrap();
-    assert_eq!(
-        value(&r, "Package"),
-        format!("gno.land/e/{}/run", v.address)
-    );
+    assert_eq!(value(&r, "Package"), "(assigned by chain)");
     let r = changed(&v, "run", &reserved, r#""path":"""#).unwrap();
     assert_eq!(value(&r, "Package"), "(assigned by chain)");
     for to in [
@@ -470,11 +480,110 @@ fn a_package_goes_where_gno_puts_it() {
     }
 }
 
-/// An addpkg whose files are replaced by `names`, each with a tiny body.
-fn addpkg_with_files(v: &Vectors, names: &[&str]) -> Result<Review, Error> {
-    let doc = case(v, "addpkg");
+#[test]
+fn a_deployment_goes_to_a_realm_or_a_pure_package() {
+    let longest = format!("gno.land/r/{}", "a".repeat(rules::MAX_NAME_LEN - 11));
+    for (path, realm) in [
+        ("gno.land/r/demo/hello", true),
+        ("gno.land/r/demo", true),
+        ("gno.land/p/nt/ufmt", false),
+        ("gno.land/r/demo/internal/x", true),
+        ("gno.land/r/demo/x_tests", true),
+        ("gno.land/p/demo/x/v2", false),
+        (longest.as_str(), true),
+    ] {
+        assert_eq!(
+            rules::check_deploy_path(path.as_bytes()),
+            Ok(realm),
+            "{path}"
+        );
+    }
+    let too_long = format!("gno.land/r/{}", "a".repeat(rules::MAX_NAME_LEN - 10));
+    for path in [
+        "",
+        "math",
+        "math/rand",
+        "gno.land/e/demo/run",
+        "gno.land/x/demo",
+        "gno.land/rr/demo",
+        "gno.land/r",
+        "gno.land/r/demo_test",
+        "gno.land/r/demo/x_test",
+        "gno.land/p/demo/x_filetest",
+        "gno.land/r/a__b",
+        "gno.land/r/demo/x_",
+        "gno.l/r/demo",
+        too_long.as_str(),
+    ] {
+        assert_eq!(
+            rules::check_deploy_path(path.as_bytes()),
+            Err(Error::InvalidValue),
+            "{path}"
+        );
+    }
+
+    // A package is named after the last element of its path, or after the
+    // one before a version.
+    for (name, path, ok) in [
+        ("hello", "gno.land/r/demo/hello", true),
+        ("hello", "gno.land/r/demo/hello/v2", true),
+        ("hello", "gno.land/r/demo/hello/v0", true),
+        ("hello", "gno.land/r/demo/hello/v10", true),
+        ("v2", "gno.land/r/demo/hello/v2", false),
+        ("hello", "gno.land/r/demo/hello/v2/v3", false),
+        ("v2", "gno.land/r/demo/hello/v2/v3", false),
+        ("v02", "gno.land/r/demo/hello/v02", true),
+        ("hello", "gno.land/r/demo/hello/v02", false),
+        ("vx", "gno.land/r/demo/vx", true),
+        ("demo", "gno.land/r/demo/hello", false),
+        ("hell", "gno.land/r/demo/hello", false),
+    ] {
+        assert_eq!(
+            rules::check_name_matches_path(name.as_bytes(), path.as_bytes()).is_ok(),
+            ok,
+            "{name} at {path}"
+        );
+    }
+
+    let v = vectors();
+    let path = r#""path":"gno.land/r/demo/hello""#;
+    for to in [
+        r#""path":"hello""#,
+        r#""path":"gno.land/e/demo/hello""#,
+        r#""path":"gno.land/r/demo/hello_test""#,
+        r#""path":"gno.land/r/demo/hi""#,
+        r#""path":"gno.land/r/demo/hello/v1/v2""#,
+    ] {
+        assert_eq!(
+            changed(&v, "addpkg", path, to).err(),
+            Some(Error::InvalidValue),
+            "{to}"
+        );
+    }
+    let r = changed(&v, "addpkg", path, r#""path":"gno.land/r/demo/hello/v2""#).unwrap();
+    assert_eq!(value(&r, "Package"), "gno.land/r/demo/hello/v2");
+
+    // A realm can spend the coins sent with its deployment. A pure package
+    // never could, so gno refuses them.
+    let pure = case(&v, "addpkg").replacen(path, r#""path":"gno.land/p/demo/hello""#, 1);
+    let r = parse(&v.address, &pure).unwrap();
+    assert_eq!(value(&r, "Send"), "None");
+    let send = r#""send":"""#;
+    assert_eq!(pure.matches(send).count(), 1);
+    assert_eq!(
+        parse(&v.address, &pure.replacen(send, r#""send":"1ugnot""#, 1)).err(),
+        Some(Error::InvalidCoins)
+    );
+    let r = changed(&v, "addpkg", send, r#""send":"1ugnot""#).unwrap();
+    assert_eq!(value(&r, "Send"), "0.000001 GNOT");
+}
+
+/// The vector `name` with its package's files replaced by `names`, each with
+/// a tiny body.
+fn with_files(v: &Vectors, name: &str, names: &[&str]) -> Result<Review, Error> {
+    let doc = case(v, name);
     let start = doc.find("\"files\":[").unwrap() + "\"files\":[".len();
-    let end = doc.find("],\"name\":\"hello\"").unwrap();
+    let end = doc.find("],\"name\":\"").unwrap();
     let files: Vec<String> = names
         .iter()
         .map(|n| format!("{{\"body\":\"package hello\\n\",\"name\":\"{n}\"}}"))
@@ -483,6 +592,107 @@ fn addpkg_with_files(v: &Vectors, names: &[&str]) -> Result<Review, Error> {
         &v.address,
         &format!("{}{}{}", &doc[..start], files.join(","), &doc[end..]),
     )
+}
+
+fn addpkg_with_files(v: &Vectors, names: &[&str]) -> Result<Review, Error> {
+    with_files(v, "addpkg", names)
+}
+
+#[test]
+fn a_package_holds_a_file_the_chain_executes() {
+    let v = vectors();
+    for name in ["addpkg", "run"] {
+        assert!(
+            with_files(&v, name, &["README.md", "a.gno"]).is_ok(),
+            "{name}"
+        );
+        for names in [&["README.md"][..], &["LICENSE", "gnomod.toml"][..]] {
+            assert_eq!(
+                with_files(&v, name, names).err(),
+                Some(Error::InvalidValue),
+                "{name} {names:?}"
+            );
+        }
+    }
+    // A deployment stores its tests beside the code, but not without code.
+    assert!(addpkg_with_files(&v, &["a.gno", "a_filetest.gno", "a_test.gno"]).is_ok());
+    for names in [&["a_test.gno"][..], &["a_filetest.gno", "a_test.gno"][..]] {
+        assert_eq!(
+            addpkg_with_files(&v, names).err(),
+            Some(Error::InvalidValue),
+            "{names:?}"
+        );
+    }
+    // A script carries no tests.
+    for names in [
+        &["a.gno", "a_test.gno"][..],
+        &["a.gno", "a_filetest.gno"][..],
+    ] {
+        assert_eq!(
+            with_files(&v, "run", names).err(),
+            Some(Error::InvalidValue),
+            "{names:?}"
+        );
+    }
+}
+
+#[test]
+fn a_transaction_pays_a_fee() {
+    let v = vectors();
+    let fee = r#""fee":{"amount":[{"amount":"1000","denom":"ugnot"}],"gas":"100000"}"#;
+    let free = r#""fee":{"amount":[],"gas":"100000"}"#;
+    for name in ["send", "send_memo"] {
+        assert_eq!(
+            changed(&v, name, fee, free).err(),
+            Some(Error::InvalidCoins),
+            "{name}"
+        );
+    }
+    // It is refused when the first message opens, before any of it is read.
+    let doc = case(&v, "send").replacen(fee, free, 1);
+    let opened =
+        doc.find(r#""@type":"/bank.MsgSend""#).unwrap() + r#""@type":"/bank.MsgSend""#.len();
+    let signer: [u8; encoding::ADDRESS_LEN] = v.address.as_bytes().try_into().unwrap();
+    let mut p = Parser::<HostHashes>::new(signer);
+    assert_eq!(p.feed(&doc.as_bytes()[..opened - 1]), Ok(()));
+    assert_eq!(
+        p.feed(&doc.as_bytes()[opened - 1..opened]),
+        Err(Error::InvalidCoins)
+    );
+}
+
+#[test]
+fn a_session_key_is_not_the_signers_own() {
+    let v = vectors();
+    let all: Value =
+        serde_json::from_str(include_str!("../../tests/vectors/sign_docs.json")).unwrap();
+    let hex = all["pubkey"].as_str().unwrap();
+    let key: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    // 33 bytes are eleven groups of three, so the base64 has no padding.
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let own: String = key
+        .chunks(3)
+        .flat_map(|g| {
+            let n = (g[0] as usize) << 16 | (g[1] as usize) << 8 | g[2] as usize;
+            [n >> 18, n >> 12 & 63, n >> 6 & 63, n & 63].map(|i| ALPHABET[i] as char)
+        })
+        .collect();
+    for name in ["create_session", "revoke_session"] {
+        let doc = case(&v, name);
+        let (head, tail) = doc
+            .split_once(r#""@type":"/tm.PubKeySecp256k1","value":""#)
+            .unwrap();
+        let (_, tail) = tail.split_once('"').unwrap();
+        let doc = format!(r#"{head}"@type":"/tm.PubKeySecp256k1","value":"{own}"{tail}"#);
+        assert_eq!(
+            parse(&v.address, &doc).err(),
+            Some(Error::InvalidValue),
+            "{name}"
+        );
+    }
 }
 
 #[test]

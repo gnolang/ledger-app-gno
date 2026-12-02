@@ -34,8 +34,9 @@ regenerating the vectors and updating this file together.
   `m/44'/118'/account'/0/index`. Back on the index keypad returns to the account keypad. Each
   keypad takes 1 to 7 digits (up to 9,999,999), because Nano's NBGL keypad keeps the entry in
   8 bytes and displays it as a C string. Larger numbers remain reachable over `GET_PUBLIC_KEY`.
-  While the flow is on screen the app answers every host command `0x6901`, so no host request can
-  replace the address the user asked for with another under the same title.
+  While the flow is on screen the app answers every command it is given `0x6901`, so no host
+  request can replace the address the user asked for with another under the same title. BOLOS
+  commands do not reach the app (see "APDU protocol").
 
 ## Sign bytes
 
@@ -54,13 +55,21 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
 - `account_number` is checked and signed but not shown. It identifies the account on its chain,
   which the review already names by the signer's address and the chain ID.
 - `fee` uses Cosmos's shape (`amount` + `gas`), not tm2's `std.Fee` (`gas_fee` + `gas_wanted`).
-  The fee is a single coin, so `amount` holds one positive coin or is `[]`. A zero fee is
-  always `[]`, never `null` and never a zero coin. A second coin is refused as it opens.
+  The fee is a single coin, so `amount` holds one positive coin. A second coin is refused as it
+  opens. tm2 writes a zero fee as `[]`, never as `null` or a zero coin, but no transaction can
+  have one: the zero coin loses its denomination on the wire and `Tx.ValidateBasic` refuses the
+  fee as invalid. The device therefore refuses `[]` in a transaction. Only a sign-data document
+  has it.
 - Strings are encoded exactly as Go's `encoding/json` encodes them, because gno re-renders the
-  sign doc to verify it. The only escapes are `\" \\ \b \t \n \f \r`, `\u00XX` with lowercase hex
-  for the other control characters, `& < >` for `& < >`, and `   `.
+  sign doc to verify it. The only escapes are:
+  - `\"`, `\\`, `\b`, `\t`, `\n`, `\f` and `\r`;
+  - `\u00XX`, with lowercase hex digits, for the other characters below U+0020;
+  - `\u0026`, `\u003c` and `\u003e` for the ampersand and the two angle brackets;
+  - `\u2028` and `\u2029` for the line and paragraph separators.
+
   Everything else is raw, valid UTF-8 (gno refuses to build a payload over invalid bytes). Any
-  other spelling of the same text can never verify, so the device rejects it.
+  other spelling of the same text can never verify, so the device rejects it: a memo with a raw
+  ampersand returns `TX_PARSING_FAIL`. The `memo_escapes` vector holds every class.
 - Each message carries its amino type URL in `"@type"`. Coins inside messages are tm2 coin
   strings, e.g. `"1000000ugnot"`, not objects. Public keys are amino `Any` objects,
   e.g. `{"@type":"/tm.PubKeySecp256k1","value":"<base64>"}`.
@@ -97,12 +106,24 @@ A transaction holds 1 to 8 messages (the 8 is the device's limit).
 ### What the device checks
 
 The device signs only what the chain could execute as shown. Beyond the exact bytes, it applies
-the checks gno makes on a message without chain state (`src/tx/rules.rs`): each message's
-`ValidateBasic`, `Tx.ValidateBasic`, tm2's `MemPackage.ValidateBasic`, and the session rules of
-the auth handler and of `gno.land/pkg/gnoland/allow_paths.go`. It does not apply what needs chain
-state or a compiler: balances, existing accounts and sessions, the chain's domain and policies, or
-the GnoVM's checks of a package's source. A signature the device gives can still be refused by the
-chain for those reasons.
+the checks gno makes on a message without chain state (`src/tx/rules.rs`):
+
+- each message's `ValidateBasic`;
+- of `Tx.ValidateBasic`, what a sign doc holds: the gas limit and the fee. Signatures are not
+  part of it;
+- tm2's `MemPackage.ValidateBasic`, and of the GnoVM's `ValidateMemPackageAny` the rules about a
+  package's name, path and file names;
+- the VM keeper's checks of a deployment's path, files and coins;
+- the session rules of the auth handler and of `gno.land/pkg/gnoland/allow_paths.go`.
+
+Two of those checks are applied in part. A function name's non-ASCII characters are not
+classified (see `m_call` below), and a session key is not checked to be a point of the curve,
+which gno does not check either.
+
+The device does not apply what needs chain state or a Go parser: balances, existing accounts and
+sessions, the block time, the chain's domain, policies and parameters, and anything about a
+package's source, down to the `package` clause of each file. A signature the device gives can
+still be refused by the chain for those reasons.
 
 - `bank.MsgMultiSend` has a handler but is **not** amino-registered, so no transaction can carry
   it. It is rejected like any other unknown `@type`.
@@ -116,28 +137,38 @@ chain for those reasons.
 - Each message's signer field (`from_address`, `caller`, `creator`, `approver`, `sender`) must
   equal the address derived on the device, since this app only signs for its own account.
   Transactions that combine several signers are therefore refused.
-- Coin strings must be valid tm2 `Coins`: positive amounts, denoms in strictly ascending order
-  (so no duplicates), and valid denoms of 3 to 274 bytes (`MaxDenomLength`). `ugnot` amounts are
-  shown as GNOT (1 GNOT = 1,000,000 ugnot) using integer arithmetic only, other denoms as written.
+- Coin strings must be valid tm2 `Coins`: each coin an amount from 1 to `2^63 - 1` followed by its
+  denom, coins separated by `,`, denoms in strictly ascending order (so no duplicates). A denom is
+  3 to 274 bytes (`MaxDenomLength`): a lowercase letter or `/`, then lowercase letters, digits and
+  `_ . : / -`. `ugnot` amounts are shown as GNOT (1 GNOT = 1,000,000 ugnot) using integer
+  arithmetic only, other denoms as written.
 - `MsgSend`: `amount` is not empty, and `to_address` is a lowercase `g1` address with a valid
   checksum other than the all-zero address.
-- `m_call`: `pkg_path` is a realm path as gno's `IsRealmPath` defines it
-  (`domain.tld/r/name[/name...]`, not ending in `_test` after the first name) and not an internal
-  one (`IsInternalPath`). `func` is a Go identifier and not a keyword. Its ASCII characters are
-  checked exactly; non-ASCII ones are let through, since the device carries no Unicode tables,
-  and the chain refuses those that are not letters or digits. Each of `args` is shown under
-  "Arg N", escaped like every other value and never interpreted.
+- `m_call`: `pkg_path` is a realm path as gno's `IsRealmPath` defines it and not an internal one
+  (`IsInternalPath`). A realm path is `domain.tld/r/name[/name...]`: a domain of one or more
+  labels of lowercase letters, digits and `-`, a top-level domain of 2 to 63 lowercase letters,
+  and names that start with a lowercase letter and continue in lowercase letters and digits, with
+  single `_` or `-` only between two of them. With more than one name it does not end in `_test`.
+  `func` is a Go identifier and not a keyword. Its ASCII characters are checked exactly; non-ASCII
+  ones are let through, since the device carries no Unicode tables, and the chain refuses those
+  that are not letters or digits. Each of `args` is shown under "Arg N", escaped like every other
+  value and never interpreted.
 - `max_deposit` (`m_call`, `m_addpkg`, `m_run`) is either empty, shown as "Chain default", or a
-  single positive `ugnot` coin. This is narrower than gno, by design: gno reads only the `ugnot`
-  amount of whatever coins it is given and uses the chain's `DefaultDeposit` when that is zero,
-  so any other value would display a cap the chain does not enforce.
+  single positive `ugnot` coin. This is narrower than gno, by design. When a message executes,
+  gno reads only the `ugnot` amount of whatever coins it is given and uses the chain's
+  `DefaultDeposit` when that is zero, so any other value would display a cap the chain does not
+  enforce. A chain that parks a deployment for approval refuses a non-empty value without `ugnot`,
+  and records the cap for the later approval: the value given, or the `DefaultDeposit` of the
+  time of submission when it is empty.
 - `max_send` (`m_run` only) caps the coins the script may send out of the caller's account over
   the whole run. Absent, the chain refuses every such send in a live transaction (gno lifts the
   cap only when replaying history from before the field existed), shown as "None (cannot send
   coins)". Present, it is a valid, non-empty coin set, shown in full.
-- `m_enable_pkg` and `m_reject_pkg`: `pkg_path` is not empty. `pkg_hash` is exactly 64 lowercase
-  hex characters and is shown in full: it is the `PackageContentHash` the approver is vouching
-  for. `pkg_height` is shown, with a warning when it is `0` (unpinned).
+- `m_enable_pkg` and `m_reject_pkg`: `pkg_path` is not empty.
+- `m_enable_pkg` alone has `pkg_hash` and `pkg_height`; in an `m_reject_pkg` they are unknown
+  keys. `pkg_hash` is exactly 64 lowercase hex characters and is shown in full: it is the
+  `PackageContentHash` the approver is vouching for. `pkg_height` is shown, with a warning when it
+  is `0` (unpinned).
 
 ### Sessions
 
@@ -146,7 +177,8 @@ chain for those reasons.
 - **Key.** `session_key` is a `/tm.PubKeySecp256k1` of 33 bytes starting `02` or `03`, in standard
   base64, in `m_create_session` and `m_revoke_session` alike. It is shown as its `g1` address.
   gno also takes other key types, such as Ed25519: the device refuses them. Like gno, the device
-  does not check that the bytes are a point of the curve.
+  does not check that the bytes are a point of the curve. It refuses the account's own key: gno
+  refuses a session key whose address is an existing account's, and the signer's account exists.
 - **Allow-paths.** gno requires 1 to 8 entries, each one of `*`, `vm/run`, `vm/exec`,
   `vm/exec:<path>`, `bank/send` and `bank/multisend`. The path of a call entry is not empty and
   does not end in `/`. gno matches such an entry against the realm at that path **and every
@@ -160,8 +192,14 @@ chain for those reasons.
   `m_reject_pkg`, so `*` is every other message. A session allowed `vm/run` or `*` can run
   arbitrary scripts as this account, where the chain's own `run_submitters` list, if it has one,
   admits the account. Signing such a session needs the Packages setting, like `m_run` itself,
-  but its review is a clear one, not the blind-signing flow.
-- **Expiry.** `expires_at` is shown as a UTC date.
+  but its review is a clear one, not the blind-signing flow, unless the same transaction also
+  holds a package message.
+- **Expiry.** `expires_at` is shown as a UTC date. The chain, which knows the time, also requires
+  a non-zero expiry to be later than the block's time and at most 126,144,000 seconds (1,460
+  days, `MaxSessionDuration`) after it. The device has no clock and shows any date.
+- **Chain-side limits.** The chain also refuses a 17th session for one account
+  (`MaxSessionsPerAccount`), a session key the account already has, and a key whose address is
+  another existing account's.
 - **Spending.** `spend_limit`, when present, is a valid non-empty coin set. Absent, it is shown
   as "None (cannot spend)": gno counts gas fees against the limit, so such a session cannot pay
   a fee either. `spend_period`, when present, is from 1 to 2,592,000 seconds (30 days,
@@ -179,18 +217,28 @@ works like this:
 1. **Streaming.** The host streams the sign bytes in chunks. The device runs an incremental,
    strict JSON parser (`src/tx`) and feeds every byte into a running SHA-256, which becomes the
    signing digest. Only the summary fields below are kept in RAM, never the payload.
-2. **Package fields.** As tm2's `MemPackage.ValidateBasic` requires:
-   - `name` matches `[a-z][a-z0-9_]*` and is at most 256 bytes.
-   - `path`, for `m_addpkg`, is not empty, at most 256 bytes, and either `domain.tld/segment/...`
-     or a dot-less standard-library path. For `m_run` it is empty or exactly
-     `gno.land/e/<caller>/run`: the chain sets a script's path itself, so an empty one is shown
-     as "(assigned by chain)".
+2. **Package fields.** As tm2's `MemPackage.ValidateBasic`, the GnoVM's `ValidateMemPackageAny`
+   and the VM keeper require:
+   - `name` matches `[a-z][a-z0-9_]+`, so it has at least two characters, and is at most 256
+     bytes.
+   - `path`, for `m_addpkg`, is at most 256 bytes and is a realm path (`domain.tld/r/...`, as
+     `m_call` describes it) or a pure package path, the same with `p` for `r`. It does not end in
+     `_test` or `_filetest`. The package's name is the last element of the path, or the one
+     before it when the last is a version (`v0`, `v1`, `v2`...); a path that ends in two versions
+     is refused. For `m_run` the path is empty or exactly `gno.land/e/<caller>/run`. The chain
+     replaces both with `<its own domain>/e/<caller>/run`, so both are shown as
+     "(assigned by chain)".
    - `files` holds at least one file. Each name is at most 256 bytes and matches gno's
      `reFileName`: a stem all in lowercase or all in uppercase (with digits, `_` and `-`), then
-     one or more lowercase extensions, the last of 1 to 7 characters; or one of `LICENSE`,
-     `license`, `LICENCE`, `licence` and `README`. Names are in strictly ascending byte order,
-     and no two differ by case alone. To check the latter in bounded memory the device remembers
-     at most 16 names that hold an uppercase letter, and refuses a package with more.
+     one or more extensions of lowercase letters, digits and `_`. It ends in `.gno`, `.toml` or
+     `.md`, or is, whatever its case, one of `license`, `licence`, `license.txt`, `licence.txt`
+     and `gno.mod`. Names are in strictly ascending byte order, and no two differ by case alone.
+     To check the latter in bounded memory the device remembers at most 16 names that hold an
+     uppercase letter, and refuses a package with more.
+   - At least one file is one the chain executes: a `.gno` file other than `*_test.gno` and
+     `*_filetest.gno`. An `m_run` package holds no test file at all.
+   - An `m_addpkg` for a pure package has an empty `send`: such a package could never spend the
+     coins, and gno refuses them.
    - `type`, when present, is `{"@type":"/gno.MemPackageType","value":...}` with the value
      `MPUserAll` or `MPUserProd`. The chain ignores it and sets its own. `info` is refused, as
      gno refuses it.
@@ -200,25 +248,29 @@ works like this:
    `PackageContentHash`, which rewrites `gnomod.toml` before hashing and needs a TOML parser.
    `docs/APDU.md` is the normative definition.
 4. **Review screens.** After the blind-signing warning and the transaction's sequence and
-   signer, the message shows: its type; for `m_run`, the warning "Script acts as your account.
-   Only coin sends are capped"; any warning about lists cut short; the package path and name;
-   the imports and the addresses in code (see "Highlights"); the file count; the first 16 files,
-   each with its size, then "and N more" if there are more; the total source size; the
-   fingerprint, in full hex; `send`; for `m_run`, `max_send`; and `max_deposit`. The
-   transaction's memo (if any), fee, gas limit and chain ID close the review.
+   signer, the message shows: its type; a warning, "Script acts as your account. Only coin sends
+   are capped" for `m_run` and "Chain may charge a submission fee not shown here" for `m_addpkg`;
+   any warning about lists cut short; the package path and name; the imports and the addresses in
+   code (see "Highlights"); the file count; the first 16 files, each with its size, then "and N
+   more" if there are more; the total source size; the fingerprint, in full hex; `send`, under
+   "Send" for `m_addpkg` and "Send to self" for `m_run`; for `m_run`, `max_send`; and
+   `max_deposit`. The transaction's memo (if any), fee, gas limit and chain ID close the review.
 5. **Highlights** (`src/tx/source.rs`). While hashing each body, a single-pass Go tokenizer
    collects what an attacker would have to change to redirect funds or reach other realms:
    - the import paths, as written between the quotes (escapes shown, not decoded; aliases
      dropped);
    - the literal `g1` addresses with a valid checksum that stand as a whole word in code or in
-     a string literal, not in comments. All-uppercase bech32 is accepted by the chain, so it is
-     matched too and shown lowercase. The signer's own address is marked "(you)".
+     a string literal, not in comments. A word is a run of ASCII letters, digits and `_`. In
+     code, where Go's identifiers may hold letters of any script, non-ASCII bytes belong to the
+     word too; in a string literal they end it, so an address between typographic quotes or
+     dashes is found. All-uppercase bech32 is accepted by the chain, so it is matched too and
+     shown lowercase. The signer's own address is marked "(you)".
 
    Both lists are distinct values in order of first appearance, cut at 16 imports and 8
    addresses with a warning when there are more. Only files the chain executes count: `.gno`
    files other than `*_test.gno` and `*_filetest.gno`. An import path over 128 bytes in such a
-   file refuses the transaction. A body's findings are held until its name arrives, because the
-   name follows the body. "None" / "None found" is shown when a list is empty, so the user can
+   file refuses the transaction, when the file's name closes. A body's findings are held until
+   its name arrives, because the name follows the body. "None" / "None found" is shown when a list is empty, so the user can
    tell the scan ran.
 
    Highlights only catch an unadapted attack. An attacker who knows about them can assemble an
@@ -229,20 +281,32 @@ works like this:
    origin. `m_run` executes at once as the caller. `m_addpkg` runs the package's `init()` with
    the creator as origin caller: at once on a chain that deploys on submission, and on a chain
    that parks submissions for approval, later, when an approver signs `m_enable_pkg` for it.
-   Signing `m_enable_pkg` therefore runs the creator's `init()`, as the creator. `send` is what
-   the message hands to the package. It does not bound what the code does in realms as this
-   account, and `max_send` bounds only the coins an `m_run` script moves out of the account.
-7. **Gate.** `m_addpkg` and `m_run` are refused with `PACKAGE_TX_DISABLED` unless the "Packages"
-   setting is on, as is a session that would be allowed `vm/run` or `*` (`Review::runs_code`).
-   NVM starts zeroed, so the setting is off until the user enables it. When it is on, a package
-   message is reviewed through the SDK's blind-signing flow (`NbglReview::blind`), which warns
-   first; a session is reviewed in clear. Settings titles must stay short: a title wider than
-   the Nano screen renders an empty page.
+   Signing `m_enable_pkg` therefore runs the creator's `init()`, as the creator, and the
+   creator pays the storage deposit then, up to the cap recorded at submission. Neither `send`
+   nor `max_send` bounds what the code does in realms as this account. What the amounts mean:
+   - `send` of an `m_addpkg` moves to the package's address on a chain that deploys on
+     submission. A chain that parks submissions refuses a deployment with a non-empty `send`.
+   - A chain that parks submissions may also take a submission charge from the creator, set by
+     the chain's `inert_submission_charge` parameter and paid whether or not the package is
+     ever approved. No field of the message states or caps it, and the device cannot know it,
+     hence the warning on every `m_addpkg`.
+   - `send` of an `m_run` goes from the caller to the caller: the script sees it as the coins
+     sent with the call, and nothing leaves the account. The caller must still hold the amount.
+   - `max_send` bounds the coins an `m_run` script moves out of the account.
+7. **Gate.** A transaction that holds an `m_addpkg` or `m_run` message, or an `m_create_session`
+   that allows `vm/run` or `*`, is refused with `PACKAGE_TX_DISABLED` unless the "Packages"
+   setting is on (`Review::runs_code`). `m_call` and `m_enable_pkg` also make the chain run code,
+   and do not need the setting: what they run is on chain already, or named by its hash. NVM
+   starts zeroed, so the setting is off until the user enables it. When it is on, a transaction
+   that holds a package message is reviewed, whole, through the SDK's blind-signing flow
+   (`NbglReview::blind`), which warns first; any other transaction is reviewed in clear.
+   Settings titles must stay short: a title wider than the Nano screen renders an empty page.
 8. **Host verification.** A fingerprint is only useful if the user can compare it with one
    computed somewhere the attacker doesn't control. `tools/fingerprint` prints it from the
    transaction file gnokey writes, or from the sign bytes:
-   `(cd tools/fingerprint && go run . tx.json)`. It reads the files exactly as the transaction
-   holds them, which is what the device hashes. gnokey itself does not print this fingerprint.
+   `(cd tools/fingerprint && go run . /path/to/tx.json)`. It reads the files exactly as the
+   transaction holds them, which is what the device hashes. gnokey itself does not print this
+   fingerprint. `docs/APDU.md` describes the command's input, output and failures.
 
 ## Off-chain proofs (sign-data)
 
@@ -274,8 +338,8 @@ message:
   line feed, and neither U+2028 nor U+2029 (JSON encoders disagree on those). It is at most 512
   bytes, the device's limit for a displayed value. A longer one returns `TX_TOO_LARGE`, since a
   proof must be over words the user saw in full.
-- **`origin`** names the requesting service, in the one spelling gno accepts, so that one
-  service has one origin and no two look alike on screen. It is at most 256 bytes and reads
+- **`origin`** names the requesting service, in the spelling gno accepts, so that a web origin
+  has one spelling and no two look alike on screen. It is at most 256 bytes and reads
   `scheme://host` or `scheme://host:port`, with nothing after:
   - the scheme is a lowercase letter followed by lowercase letters, digits, `+`, `-` or `.`;
   - the host is a DNS name of labels of 1 to 63 lowercase letters, digits or `-`, none starting
@@ -288,9 +352,10 @@ message:
     default of its scheme: 80 for `http` and `ws`, 443 for `https` and `wss`. Other schemes have
     no default here.
 
-  For a web page this is what a browser gives as `location.origin`. For other schemes it is
-  gno's grammar, not a browser's: `ftp://example.org:21` and `com.example.game://callback` are
-  accepted. Anything else is refused, not rewritten: `https://gno.land/`, `https://Gno.land` and
+  For a web page this is what a browser gives as `location.origin`, port 0 excepted, which a
+  browser writes and this grammar refuses. For schemes other than the four above it is gno's
+  grammar, not a browser's, and a default port is not known to it: `ftp://example.org` and
+  `ftp://example.org:21` are both accepted, as is `com.example.game://callback`. Anything else is refused, not rewritten: `https://gno.land/`, `https://Gno.land` and
   `https://gno.land:443` are all invalid.
 - **`purpose`** names the use, such as `auth/SignIn`: 1 to 64 ASCII letters, digits, `.`, `_`,
   `/` or `-`, so it cannot reshape the screen.
@@ -298,11 +363,16 @@ message:
   requester, never from the request. A device only sees what the host sends, so the origin it
   shows is the host's claim. What the user approves is a proof for that origin, purpose and
   chain.
-- **What a verifier must do.** A valid signature only says that the signer made this document.
-  The service checks that the document's chain ID, origin and purpose are its own, that the
+- **What a verifier must do.** A valid signature only says that some key signed this document.
+  A service calls gno's `std.VerifySignDataProof`, or does all of what it does: rebuild the
+  document from its fields and compare the bytes, refuse a duplicate key, check the signature
+  under the proof's public key, and check that this key's address is the document's `signer`. A
+  service that compares the `signer` text alone accepts a proof signed by any key. It then
+  checks what the function returns: that the chain ID, origin and purpose are its own, that the
   signer is the address it expects, and that the text is a challenge it issued, has not expired
   and has not been used. A service that checks the signature alone accepts proofs made for
-  another service.
+  another service. The device's own check of `signer` protects the proofs this device signs;
+  a service receives proofs from any signer.
 
 The review is a message review ("Review message", "Sign message", then "Message signed"), never a
 transaction review. It shows, in order: "Type" ("Off-chain proof"), "Origin",
@@ -330,30 +400,36 @@ status words.
 
 A signing session lives only for its own chunks. Any command the app refuses, a wrong CLA
 included, and any other instruction closes it, so the app checks the CLA itself rather than
-through `Comm::set_expected_cla`, which would answer before the app could react. Three things
-never reach the app and so leave a session as it is: frames the SDK refuses on its own, BOLOS
-commands (CLA `0xB0`), and commands answered `0x6901` while a status page or "Show address" is on
-screen. If a reply cannot be delivered, the app exits.
+through `Comm::set_expected_cla`, which would answer before the app could react. What the SDK
+answers on its own never reaches the app and leaves a session as it is: a frame it refuses, a
+command sent while another waits for the user or while a status page is up (`0x6901`), and the
+BOLOS request for the app's name and version. The BOLOS quit command exits the app, and the
+session with it. During "Show address" a command does reach the app, which answers it `0x6901`
+and leaves the session as it is. The app exits if it cannot deliver its own reply; the SDK
+sends its own answers without that check.
 
 ## Limits
 
-The payload itself is unbounded. What is bounded, in `src/tx/mod.rs`, is what has to be kept for
-the review:
+The payload is not bounded by the device's memory. What is bounded, in `src/tx/mod.rs`, is what
+has to be kept for the review:
 
 - 512 decoded bytes per string value (`TX_TOO_LARGE` beyond). File names are limited to 256
-  bytes, as gno limits them, and file bodies are streamed without a limit.
+  bytes, as gno limits them. File bodies are streamed and only counted: a package holds up to
+  4,294,967,295 files and `2^64 - 1` bytes of bodies (`TX_TOO_LARGE` beyond).
 - 3072 bytes of review. Each field costs its label, its value as displayed (escapes included)
   and 2 bytes. A value of non-ASCII text displays four characters per byte.
-- 57 fields and 8 messages.
+- 58 fields and 8 messages.
 - 128 bytes per import path in executed source, 16 file names with an uppercase letter.
 - JSON nested 8 levels deep and keys of 32 bytes, which no accepted document exceeds
   (`TX_PARSING_FAIL` beyond).
 
 Exceeding a review limit returns `TX_TOO_LARGE`. Values are never truncated, the text of an
-off-chain proof included. Review text is charged **before** it is rendered or stored, including
-what is kept aside until the payload ends: the memo, fee, gas, chain ID and the package's file
-names, imports and addresses. A hostile payload therefore hits `TX_TOO_LARGE` instead of
-exhausting the heap. The source scanner holds one file's findings, at most 16 imports and 8
+off-chain proof included. Text whose length the payload sets is charged **before** it is
+rendered or stored, including what is kept aside until the payload ends: the memo, fee, gas,
+chain ID and the package's file names, imports and addresses. A hostile payload therefore hits
+`TX_TOO_LARGE` instead of exhausting the heap. Text of a fixed, small size (a date, a period, an
+address the device derives, the fingerprint, a warning) is rendered first and charged as it is
+added. The source scanner holds one file's findings, at most 16 imports and 8
 addresses, until that file's name arrives and they are charged. Long values stay fully
 reviewable: Nano devices page through them, and Stax/Flex/Apex open them in full with "More".
 
@@ -361,7 +437,7 @@ The review limits come from Nano X. NBGL copies the review again (C strings plus
 descriptors) while showing it, and Nano X cannot raise its heap above 16 KiB without starving its
 stack, so the signing session is also boxed and freed before the review is shown. The other
 devices get a 24 KiB heap (`.cargo/config.toml`). `test_sign_review_near_memory_limit` signs a
-review of 57 fields and 3060 bytes on every device, and `host-tests/tests/rules.rs` lands on each
+review of 58 fields and 3060 bytes on every device, and `host-tests/tests/rules.rs` lands on each
 limit exactly. Ledger's build always takes the latest `ledger_device_sdk`, so rerun the device
 test after an SDK bump: the heap a field needs has changed between SDK versions.
 
@@ -373,8 +449,9 @@ is always announced: a warning for imports and addresses, and an "and N more" en
 ## Screens
 
 The Ragger reference snapshots (`tests/standalone/snapshots/`) double as the picture of each flow.
-They are regenerated in place with `pytest --golden_run`, so the images below always match
-the tests. Stax unless noted; Nano X, Flex and Apex P are under the same test names.
+They are regenerated in place, for one device at a time, with
+`pytest tests/standalone --device stax --golden_run -k test_sign_clear` in the container
+`tests/standalone/usage.md` describes, so the images below always match the tests. Stax unless noted; Nano X, Flex and Apex P are under the same test names.
 
 ### Home and settings
 
@@ -401,11 +478,11 @@ default).
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00000.png" width="96" alt="test_sign_clear_send 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00001.png" width="96" alt="test_sign_clear_send 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00002.png" width="96" alt="test_sign_clear_send 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00003.png" width="96" alt="test_sign_clear_send 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00004.png" width="96" alt="test_sign_clear_send 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00005.png" width="96" alt="test_sign_clear_send 5"></p>
 
-### Send with memo and no fee
+### Send with memo
 
-An empty fee shows as "None"; a memo is shown when present.
+A memo is shown when present, before the fee.
 
-<p><img src="../tests/standalone/snapshots/stax/test_sign_clear_send_zero_fee_memo/00000.png" width="96" alt="test_sign_clear_send_zero_fee_memo 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_zero_fee_memo/00001.png" width="96" alt="test_sign_clear_send_zero_fee_memo 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_zero_fee_memo/00002.png" width="96" alt="test_sign_clear_send_zero_fee_memo 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_zero_fee_memo/00003.png" width="96" alt="test_sign_clear_send_zero_fee_memo 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_zero_fee_memo/00004.png" width="96" alt="test_sign_clear_send_zero_fee_memo 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_zero_fee_memo/00005.png" width="96" alt="test_sign_clear_send_zero_fee_memo 5"></p>
+<p><img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00000.png" width="96" alt="test_sign_clear_send_memo 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00001.png" width="96" alt="test_sign_clear_send_memo 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00002.png" width="96" alt="test_sign_clear_send_memo 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00003.png" width="96" alt="test_sign_clear_send_memo 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00004.png" width="96" alt="test_sign_clear_send_memo 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00005.png" width="96" alt="test_sign_clear_send_memo 5"></p>
 
 ### Escaped memo
 
@@ -469,13 +546,13 @@ Warnings for `*` allow-paths (which include scripts, so the Packages setting is 
 
 ### Deploy package
 
-`/vm.m_addpkg` with Packages enabled: the blind-signing warning, then imports, literal addresses (the signer marked "(you)"), files, size and fingerprint. The README, comment and test-file address in this package are correctly left out.
+`/vm.m_addpkg` with Packages enabled: the blind-signing warning, the warning about a submission fee, then imports, literal addresses (the signer marked "(you)"), files, size and fingerprint. The README, comment and test-file address in this package are correctly left out.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/warning/00000.png" width="96" alt="test_sign_package_addpkg_highlights 0"> <img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/00000.png" width="96" alt="test_sign_package_addpkg_highlights 1"> <img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/00001.png" width="96" alt="test_sign_package_addpkg_highlights 2"> <img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/00002.png" width="96" alt="test_sign_package_addpkg_highlights 3"> <img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/00003.png" width="96" alt="test_sign_package_addpkg_highlights 4"> <img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/00004.png" width="96" alt="test_sign_package_addpkg_highlights 5"> <img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/00005.png" width="96" alt="test_sign_package_addpkg_highlights 6"> <img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/00006.png" width="96" alt="test_sign_package_addpkg_highlights 7"> <img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/00007.png" width="96" alt="test_sign_package_addpkg_highlights 8"> <img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/00008.png" width="96" alt="test_sign_package_addpkg_highlights 9"> <img src="../tests/standalone/snapshots/stax/test_sign_package_addpkg_highlights/00009.png" width="96" alt="test_sign_package_addpkg_highlights 10"></p>
 
 ### Run script
 
-`/vm.m_run`: the extra warning "Script acts as your account. Only coin sends are capped", and what the script may send.
+`/vm.m_run`: the warning "Script acts as your account. Only coin sends are capped", the path the chain assigns, what the run sends to its own account and what the script may send out of it.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_package_run/warning/00000.png" width="96" alt="test_sign_package_run 0"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00000.png" width="96" alt="test_sign_package_run 1"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00001.png" width="96" alt="test_sign_package_run 2"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00002.png" width="96" alt="test_sign_package_run 3"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00003.png" width="96" alt="test_sign_package_run 4"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00004.png" width="96" alt="test_sign_package_run 5"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00005.png" width="96" alt="test_sign_package_run 6"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00006.png" width="96" alt="test_sign_package_run 7"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00007.png" width="96" alt="test_sign_package_run 8"></p>
 
@@ -503,7 +580,7 @@ The same send on a button device, one field per page.
 (v1.8.0) and the Speculos seed. It holds 20 payloads, each with gno's signature over it:
 
 - 18 transactions, which gno renders: at least one for each of the nine message types, and the
-  variants the tests need (a zero fee, escapes, two messages, risky sessions, a package at the
+  variants the tests need (a memo, escapes, two messages, risky sessions, a package at the
   review's limits, a run with and without `max_send`).
 - 2 off-chain proofs (`sign_data`, `sign_data_escapes`). The pinned gno has no
   `std.SignDataPayload`, so `tools/vectors` renders them itself and refuses to run unless its

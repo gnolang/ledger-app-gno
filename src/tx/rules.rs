@@ -1,10 +1,12 @@
 //! The stateless rules gno applies to message fields before it executes them:
-//! `ValidateBasic` of each message and of `std.MemPackage`, and the session
-//! allow-path grammar. A payload that breaks one can never be executed, so
-//! the device refuses it instead of showing an operation that will not happen.
+//! `ValidateBasic` of each message and of `std.MemPackage`, the checks the VM
+//! keeper and `ValidateMemPackageAny` make on a package's path and file names,
+//! and the session allow-path grammar. A payload that breaks one can never be
+//! executed, so the device refuses it instead of showing an operation that
+//! will not happen.
 //!
 //! Each function mirrors one upstream check, named in its comment. The rules
-//! gno applies only with chain state or by compiling source are out of reach
+//! gno applies only with chain state or by parsing source are out of reach
 //! here and are not mirrored.
 
 use super::Error;
@@ -38,11 +40,12 @@ fn all(s: &[u8], class: impl Fn(u8) -> bool) -> bool {
     !s.is_empty() && s.iter().all(|&c| class(c))
 }
 
-/// `reFileName`: a stem in one case, any number of lowercase extensions, the
-/// last of 1 to 7 characters; or one of the bare names gno lists.
+/// tm2's `reFileName`, a stem in one case and any number of lowercase
+/// extensions, or one of the bare names it lists; then the file types
+/// `ValidateMemPackageAny` accepts, all of which are within the length
+/// `reFileName` allows a last extension.
 pub fn check_file_name(name: &[u8]) -> Result<(), Error> {
-    const BARE: [&[u8]; 5] = [b"LICENSE", b"license", b"LICENCE", b"licence", b"README"];
-    const MAX_LAST_EXTENSION: usize = 7;
+    const BARE: [&[u8]; 4] = [b"LICENSE", b"license", b"LICENCE", b"licence"];
     if name.len() > MAX_NAME_LEN {
         return Err(Error::InvalidValue);
     }
@@ -56,19 +59,37 @@ pub fn check_file_name(name: &[u8]) -> Result<(), Error> {
     let upper = all(stem, |c| {
         c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_' || c == b'-'
     });
-    let mut last: Option<&[u8]> = None;
     for part in parts {
-        if !all(part, extension) {
-            return Err(Error::InvalidValue);
-        }
-        last = Some(part);
+        check(all(part, extension))?;
     }
-    check((lower || upper) && last.is_some_and(|l| l.len() <= MAX_LAST_EXTENSION))
+    check((lower || upper) && is_package_file(name))
 }
 
-/// `rePkgName`: `[a-z][a-z0-9_]*`.
+/// `goodFileXtns` and `goodFiles` of `gnovm/pkg/gnolang/mempackage.go`: the
+/// files a package may hold.
+fn is_package_file(name: &[u8]) -> bool {
+    const EXTENSIONS: [&[u8]; 3] = [b".gno", b".toml", b".md"];
+    const NAMES: [&[u8]; 5] = [
+        b"license",
+        b"license.txt",
+        b"licence",
+        b"licence.txt",
+        b"gno.mod",
+    ];
+    EXTENSIONS.iter().any(|x| name.ends_with(x))
+        || NAMES.iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// The test files of a package, which gno stores and never executes.
+pub fn is_test_file(name: &[u8]) -> bool {
+    name.ends_with(b"_test.gno") || name.ends_with(b"_filetest.gno")
+}
+
+/// `rePkgName` of `gnovm/pkg/gnolang/nodes.go`, `[a-z][a-z0-9_]+`, which is
+/// tm2's with one more character.
 pub fn check_package_name(name: &[u8]) -> Result<(), Error> {
-    check(name.len() <= MAX_NAME_LEN && is_std_segment(name, 1))
+    const MIN_LEN: usize = 2;
+    check(name.len() <= MAX_NAME_LEN && is_std_segment(name, MIN_LEN))
 }
 
 /// A segment of `rePkgPathStd`: a lowercase letter, then `[a-z0-9_]`.
@@ -132,33 +153,51 @@ fn is_gno_name(s: &[u8]) -> bool {
     !s.is_empty() && !after_separator
 }
 
+/// `Re_gnoUserPkgPath`: `domain.tld/<letter>/name[/name...]`. Returns the
+/// letter, which tells a realm (`r`) from a pure package (`p`), and the
+/// number of names.
+fn user_path(path: &[u8]) -> Option<(u8, usize)> {
+    const MIN_TLD: usize = 2;
+    const MAX_TLD: usize = 63;
+    let mut segments = path.split(|&c| c == b'/');
+    let domain = segments.next()?;
+    let mut labels = domain.rsplit(|&c| c == b'.');
+    let tld = labels.next()?;
+    let mut subdomains = 0;
+    for label in labels {
+        if !all(label, |c| lower_or_digit(c) || c == b'-') {
+            return None;
+        }
+        subdomains += 1;
+    }
+    if subdomains == 0
+        || !(MIN_TLD..=MAX_TLD).contains(&tld.len())
+        || !all(tld, |c| c.is_ascii_lowercase())
+    {
+        return None;
+    }
+    let &[letter] = segments.next()? else {
+        return None;
+    };
+    if !letter.is_ascii_lowercase() {
+        return None;
+    }
+    let mut names = 0;
+    for name in segments {
+        if !is_gno_name(name) {
+            return None;
+        }
+        names += 1;
+    }
+    (names >= 1).then_some((letter, names))
+}
+
 /// What `m_call` may target: `IsRealmPath` and not `IsInternalPath`. A realm
 /// path is `domain.tld/r/name[/name...]`, and its part after the first name
 /// does not end in `_test`.
 pub fn check_realm_path(path: &[u8]) -> Result<(), Error> {
-    const MIN_TLD: usize = 2;
-    const MAX_TLD: usize = 63;
-    let mut segments = path.split(|&c| c == b'/');
-    let domain = segments.next().unwrap_or(&[]);
-    let mut labels = domain.rsplit(|&c| c == b'.');
-    let tld = labels.next().unwrap_or(&[]);
-    let mut subdomains = 0;
-    for label in labels {
-        check(all(label, |c| lower_or_digit(c) || c == b'-'))?;
-        subdomains += 1;
-    }
-    check(
-        subdomains >= 1
-            && (MIN_TLD..=MAX_TLD).contains(&tld.len())
-            && all(tld, |c| c.is_ascii_lowercase()),
-    )?;
-    check(segments.next() == Some(b"r"))?;
-    let mut names = 0;
-    for name in segments {
-        check(is_gno_name(name))?;
-        names += 1;
-    }
-    check(names >= 1)?;
+    let (letter, names) = user_path(path).ok_or(Error::InvalidValue)?;
+    check(letter == b'r')?;
     // The part after the first name, which gno calls the repo.
     check(names == 1 || !path.ends_with(b"_test"))?;
     // gno looks at the first "/internal" only.
@@ -169,6 +208,39 @@ pub fn check_realm_path(path: &[u8]) -> Result<(), Error> {
         .map(|at| &path[at + INTERNAL.len()..])
         .is_some_and(|rest| rest.is_empty() || rest[0] == b'/');
     check(!internal)
+}
+
+/// Where `m_addpkg` may deploy, as the VM keeper's `AddPackage` checks it: a
+/// realm path or a pure package path that does not end in `_test` or
+/// `_filetest`. Returns whether it is a realm's.
+pub fn check_deploy_path(path: &[u8]) -> Result<bool, Error> {
+    check_package_path(path)?;
+    let (letter, _) = user_path(path).ok_or(Error::InvalidValue)?;
+    check(letter == b'r' || letter == b'p')?;
+    check(!path.ends_with(b"_test") && !path.ends_with(b"_filetest"))?;
+    Ok(letter == b'r')
+}
+
+/// `reVersionSuffix`: `v0`, `v1`, `v2`...
+fn is_version_suffix(s: &[u8]) -> bool {
+    match s.strip_prefix(b"v") {
+        Some(b"0") => true,
+        Some(digits) => all(digits, |c| c.is_ascii_digit()) && digits[0] != b'0',
+        None => false,
+    }
+}
+
+/// `ValidatePkgNameMatchesPath`: a deployed package is named after the last
+/// element of its path, or after the one before a version suffix. Two version
+/// suffixes in a row are refused.
+pub fn check_name_matches_path(name: &[u8], path: &[u8]) -> Result<(), Error> {
+    let mut elements = path.rsplit(|&c| c == b'/');
+    let last = elements.next().unwrap_or(&[]);
+    if !is_version_suffix(last) {
+        return check(name == last);
+    }
+    let before = elements.next().ok_or(Error::InvalidValue)?;
+    check(!is_version_suffix(before) && name == before)
 }
 
 /// Go's `token.IsIdentifier` for the function of an `m_call`: not a keyword,

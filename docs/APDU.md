@@ -1,8 +1,10 @@
 # Gno.land application APDU protocol
 
 All commands use `CLA = 0xE0`. Responses end with a two-byte status word; data
-precedes it where listed. Integers are big-endian. Commands are short APDUs:
-the data field is at most 255 bytes.
+precedes it where listed. Integers are big-endian. A host sends short APDUs,
+whose data field is at most 255 bytes. The SDK also decodes a well-formed
+extended-length APDU, which gains nothing: no command takes more than 255
+bytes of data.
 
 ## Commands
 
@@ -70,8 +72,8 @@ The device tells them apart by the payload itself, so both use the same chunks:
 3. `P1 = 0x01, P2 = 0x00`: the last payload chunk, of 0 to 255 bytes. The
    device shows the review and, if the user approves, returns the signature.
 
-The payload has no length limit: the device hashes and parses it as it
-streams. A chunk may be empty, but an empty payload is not a document and is
+The payload's length is not limited by the device's memory: the device hashes
+and parses it as it streams. A chunk may be empty, but an empty payload is not a document and is
 refused with `TX_PARSING_FAIL` at the last chunk. A chunk of more than 255
 bytes, which only an extended-length APDU can carry, returns
 `WRONG_APDU_LENGTH`.
@@ -91,20 +93,45 @@ than `OK` depends on who answered:
   nothing was processed and nothing changed: the host resends the same command
   after a short delay (see "Busy"). A frame the SDK refuses on its own, such as
   one shorter than four bytes or whose length byte disagrees with its data, is
-  answered `WRONG_APDU_LENGTH` without reaching the app, and BOLOS commands
-  (CLA `0xB0`) are answered by the SDK too. Neither closes the session.
+  answered `WRONG_APDU_LENGTH` without reaching the app, and a locked device
+  answers every command `0x5515`. Neither closes the session.
+- **A BOLOS command (CLA `0xB0`).** The SDK answers these before the app sees
+  them. Asking for the app's name and version (`B0 01`) leaves a session as it
+  is. The quit command (`B0 A7`), sent between two chunks, exits the app, and
+  the session with it: after the app is opened again the host starts at
+  step 1.
 - **The host does not know whether a chunk arrived.** It starts again at
   step 1. Resending the chunk could feed the same bytes twice.
 
-If the device cannot deliver a reply at all, the app exits.
+The app exits if it cannot deliver its reply to a command it accepted, or its
+busy answer during "Show address". The answers the SDK gives on its own (busy
+during a review or a status page, a refused frame, a BOLOS reply) are sent
+without that check, so a host that receives no answer cannot conclude the app
+has stopped: it starts again at step 1.
 
 #### What is refused, and with which status
 
 The payload must be byte for byte what gno renders, and must pass the checks
-gno makes before it executes a message. `docs/GNO.instructions.md` lists them.
-The payload is checked as it arrives, so the first violation in byte order
-decides the status. For one string value the length is checked before its
-content:
+gno makes on a message without chain state, which `docs/GNO.instructions.md`
+lists with their two exceptions. A chunk sent without an open session returns
+`TX_NO_SESSION` before anything about it is looked at, its length included.
+
+The payload is checked as it arrives, and each check runs when what it needs
+is complete. That is sometimes later than the bytes at fault, so the status is
+that of the first check to fail, not of the first invalid byte:
+
+- JSON syntax, key order and string escaping are checked byte by byte.
+- A string value is checked when it closes, its length before its content.
+- What depends on the kind of document waits for the first message's type: a
+  transaction's chain ID of at most 50 bytes and its fee, and the fixed fields
+  of a sign-data document. A transaction with a 51-byte chain ID and a
+  600-byte memo therefore returns `TX_TOO_LARGE`, for the memo.
+- A file is checked when its name closes, after its body: the name, its order,
+  what the file adds to the review, and the length of its imports.
+- A package is checked for a file to execute when it closes.
+- The last chunk must end the document.
+
+The statuses:
 
 - A string value longer than 512 decoded bytes returns `TX_TOO_LARGE`,
   whatever the field. A file name is limited to 256 bytes instead, and a file
@@ -114,9 +141,10 @@ content:
 - Any other violation of the format or of gno's rules returns
   `TX_PARSING_FAIL`. That includes JSON nested more than 8 levels deep and a
   key longer than 32 bytes.
-- A review over 3072 bytes, 57 fields or 8 messages returns `TX_TOO_LARGE`, as
-  do an import path over 128 bytes in executed source and a package with more
-  than 16 file names holding an uppercase letter.
+- A review over 3072 bytes, 58 fields or 8 messages returns `TX_TOO_LARGE`, as
+  do an import path over 128 bytes in executed source, a package with more
+  than 16 file names holding an uppercase letter, and a package past what the
+  device counts: 4,294,967,295 files, or 2^64 - 1 bytes of file bodies.
 
 So an overlong value is `TX_TOO_LARGE` even where a shorter invalid one would
 be `TX_PARSING_FAIL`: a 257-byte origin is `TX_PARSING_FAIL`, a 513-byte one
@@ -124,12 +152,19 @@ be `TX_PARSING_FAIL`: a 257-byte origin is `TX_PARSING_FAIL`, a 513-byte one
 
 #### Transactions
 
-The review starts with the sign doc's sequence, then the signing account's `g1`
-address, since the host chooses the derivation path. The messages follow, then
-the memo if there is one, the fee, the gas limit and the chain ID. A payload
-that can run code is refused with `PACKAGE_TX_DISABLED` unless the Packages
-setting is on. Package messages are then reviewed through the blind-signing
-flow, which warns before the review.
+The review's first two fields are the sign doc's sequence and the signing
+account's `g1` address, since the host chooses the derivation path. The
+messages follow, then the memo if there is one, the fee, the gas limit and the
+chain ID. A transaction pays a fee: one with `"amount":[]` is refused, as gno's
+`Tx.ValidateBasic` refuses it.
+
+A transaction that holds an `m_addpkg` or `m_run` message, or an
+`m_create_session` message that allows `vm/run` or `*`, is refused with
+`PACKAGE_TX_DISABLED` unless the Packages setting is on. Other messages that
+make the chain run code, `m_call` and `m_enable_pkg`, do not need the setting.
+With the setting on, a transaction that holds an `m_addpkg` or `m_run` message
+is reviewed through the blind-signing flow, which warns before the review; the
+flow covers the whole transaction, whatever other messages it holds.
 
 #### Sign-data documents
 
@@ -184,16 +219,34 @@ Two things to note:
   before hashing. The fingerprint covers the files exactly as sent.
 
 `tools/fingerprint` computes it on the host, from the transaction gnokey wrote
-or from the sign bytes:
+(messages under `msg`) or from the sign bytes (messages under `msgs`). It needs
+Go 1.26 and nothing else. It takes the file as its one argument, or the JSON on
+standard input. A relative path is relative to `tools/fingerprint`, where the
+command runs, so give an absolute one:
 
 ```shell
 (cd tools/fingerprint && go run . /path/to/tx.json)
 ```
 
-It prints, for each message that carries a package, the message's number, its
-type and path, the file count and size, and the fingerprint. The device's
-implementation is `Parser::end_file_name` in `src/tx/mod.rs`. Both are checked
-against `tests/vectors/fingerprints.json`.
+For each `m_addpkg` and `m_run` message it prints the message's number, its
+type and path, the file count and size, and the fingerprint:
+
+```text
+message 1  /vm.m_addpkg  gno.land/r/demo/hello
+  files:       2 (122 bytes)
+  fingerprint: 0b0bcff272f19fc80f31dfe927793d6b1eac236d656172984d9664b1495cc156
+```
+
+It exits with status 1 and a message, having printed no fingerprint, when the
+input is over 64 MiB, is not JSON, has both or neither of `msg` and `msgs`,
+holds a message without an `@type`, holds an `m_addpkg` or `m_run` whose
+package is missing, malformed or without files, or holds no such message at
+all. It also fails if it cannot write its output. It does not apply the
+device's other checks: a fingerprint it prints for a payload the device would
+refuse matches nothing.
+
+The device's implementation is `Parser::end_file_name` in `src/tx/mod.rs`.
+Both are checked against `tests/vectors/fingerprints.json`.
 
 Next to the fingerprint, the review lists the first 16 file names, and the
 first 16 import paths and 8 literal `g1` addresses found in the executed
@@ -213,7 +266,7 @@ the fingerprint. `docs/GNO.instructions.md` defines them.
 | `0x6E00` | CLA_NOT_SUPPORTED | Wrong CLA |
 | `0x6E03` | WRONG_APDU_LENGTH | Malformed frame, wrong data length for the command, or a chunk over 255 bytes |
 | `0x6F00` | COMM_ERROR | The response does not fit the device's buffer |
-| `0xB002` | ADDR_DISPLAY_FAIL | The address could not be displayed |
+| `0xB002` | ADDR_DISPLAY_FAIL | The address to show is not valid text. The app derives the address itself, so no host input leads here, and a failure of the screen is not reported this way |
 | `0xB005` | TX_PARSING_FAIL | The payload is not an accepted gno sign doc or sign-data document |
 | `0xB008` | TX_SIGN_FAIL | Signing failed |
 | `0xB009` | KEY_DERIVE_FAIL | Key derivation failed |
@@ -221,25 +274,38 @@ the fingerprint. `docs/GNO.instructions.md` defines them.
 | `0xB00C` | TX_NO_SESSION | A payload chunk arrived without an open session |
 | `0xB00D` | TX_WRONG_SIGNER | A message, or a sign-data document, is signed by an address other than the device's |
 | `0xB00E` | TX_TOO_LARGE | A value or the review exceeds device limits |
-| `0xB00F` | PACKAGE_TX_DISABLED | The Packages setting is off and the payload can run code: `m_addpkg`, `m_run`, or a session allowed `vm/run` or `*` |
+| `0xB00F` | PACKAGE_TX_DISABLED | The Packages setting is off and the payload holds an `m_addpkg` or `m_run` message, or an `m_create_session` message that allows `vm/run` or `*` |
 
 `AppSW` in `src/main.rs` and `Errors` in
 `tests/application_client/gno_command_sender.py` hold the same list.
 `tests/standalone/test_status_words.py` compares the three.
 
+These are the app's status words. The SDK and the operating system have
+others that a host can meet before a command reaches the app, such as `0x5515`
+while the device is locked.
+
 ### Busy
 
-`COMMAND_NOT_ACCEPTED` is answered in two situations. In both the command was
-not processed, the app's state is unchanged, and the host resends after a short
-delay.
+`COMMAND_NOT_ACCEPTED` means the command was not processed and the app's state
+is unchanged. The host resends after a short delay. It is answered in three
+situations:
 
+- **Another command is waiting for the user.** While the address of a
+  GET_PUBLIC_KEY with `P1 = 0x01` or the review of a SIGN_TX is on screen, or
+  the page that says the Packages setting is off, the first command has no
+  reply yet and the SDK answers any other one itself.
 - **A status page is closing a review.** After a GET_PUBLIC_KEY with
   `P1 = 0x01` or a SIGN_TX whose review was shown, approved or rejected, the
   response is sent before the device shows its status page. While that page is
   up, the SDK answers the app's commands itself.
 - **The user is in "Show address".** From the first keypad to the return to the
-  home screen, the app answers every command busy, so that no host request can
-  put its own screen in place of the address the user asked for.
+  home screen, the app answers every command it is given busy, so that no host
+  request can put its own screen in place of the address the user asked for.
+
+BOLOS commands (CLA `0xB0`) are the exception. The SDK answers the request for
+the app's name and version (`B0 01`) at any time. It answers the others, quit
+included, whenever no command is waiting for its reply, which includes
+"Show address": a host can close the app while the user is in that flow.
 
 A status page also closes a review that the user approved but that failed to
 sign (`TX_SIGN_FAIL`).

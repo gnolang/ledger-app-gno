@@ -133,21 +133,21 @@ def test_sign_data_with_a_transaction_message(backend):
         assert e.value.status == Errors.SW_TX_PARSING_FAIL
 
 
-WIDE_CHAR = "é"
-# Line feed, then characters found nowhere else in the text.
-TEXT_ENDING = "\\nEND"
-TEXT_ENDING_LEN = len("\nEND")
-WIDE_CHARS = (MAX_TEXT_LEN - TEXT_ENDING_LEN) // len(WIDE_CHAR.encode("utf-8"))
-LONGEST_TEXT = WIDE_CHAR * WIDE_CHARS + TEXT_ENDING
-# How the device shows each `é`, and the whole text.
-WIDE_CHAR_SHOWN = "\\xc3\\xa9"
-LONGEST_TEXT_SHOWN = WIDE_CHAR_SHOWN * WIDE_CHARS + TEXT_ENDING
+# Two-byte characters are the widest on screen, at four characters a byte.
+# The last differs from the rest, so a text cut short anywhere is told apart.
+WIDE_CHAR, LAST_CHAR = "é", "ü"
+WIDE_CHARS = MAX_TEXT_LEN // len(WIDE_CHAR.encode("utf-8")) - 1
+LONGEST_TEXT = WIDE_CHAR * WIDE_CHARS + LAST_CHAR
+assert len(LONGEST_TEXT.encode("utf-8")) == MAX_TEXT_LEN
+# How the device shows the text: the most characters any text takes.
+LONGEST_TEXT_SHOWN = "\\xc3\\xa9" * WIDE_CHARS + "\\xc3\\xbc"
+assert len(LONGEST_TEXT_SHOWN) == 4 * MAX_TEXT_LEN
 
 
 def test_sign_data_longest_text(backend, scenario_navigator):
     """The longest text, at its widest on screen, fits in device memory.
     Nano X has the least heap to show it. On Nano the reference screens page
-    through all of it, down to its ending; touch devices show its start here
+    through all of it, down to its last character; touch devices show its start here
     and the rest in test_sign_data_longest_text_in_full."""
     payload = proof_with_text(LONGEST_TEXT)
     client = GnoCommandSender(backend)

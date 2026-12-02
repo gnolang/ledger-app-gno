@@ -48,9 +48,10 @@ pub fn check_purpose(purpose: &[u8]) -> Result<(), Error> {
     )
 }
 
-/// Checks that the origin is written as a browser serializes a page's origin:
-/// `scheme://host[:port]` in lowercase and nothing after, the port present
-/// only when it is not the scheme's default. One service then has one origin.
+/// Checks that the origin is written in gno's grammar: `scheme://host[:port]`
+/// in lowercase and nothing after. For `http`, `https`, `ws` and `wss` the
+/// scheme's default port is refused, so a web origin has the one spelling a
+/// browser gives it. Other schemes have no default port here.
 pub fn check_origin(origin: &[u8]) -> Result<(), Error> {
     check(origin.len() <= MAX_ORIGIN_LEN)?;
     let cut = origin

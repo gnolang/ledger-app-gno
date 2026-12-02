@@ -9,9 +9,11 @@ proofs, for Nano X, Nano S+, Stax, Flex and Apex P.
   2,147,483,647.
 * Streams the amino sign doc, so payload size is not bounded by device RAM, and accepts only
   the exact bytes gno produces for the supported message types, and only messages that pass the
-  checks gno makes before executing them.
+  checks gno makes without chain state. `docs/GNO.instructions.md` lists them, and the two it
+  applies in part.
 * Clear-signs bank sends, realm calls, package approval and rejection, and the creation and
-  revocation of session keys (secp256k1 keys only).
+  revocation of session keys (secp256k1 keys only). A transaction that also holds a package
+  message is reviewed whole through the blind-signing flow.
 * Signs off-chain proofs of address control, the sign-data document of
   [gnolang/gno#6322](https://github.com/gnolang/gno/pull/6322), showing the requesting origin, the
   purpose and the whole text, as a message that can never be a transaction.
@@ -142,6 +144,9 @@ device must be connected, unlocked and on its dashboard, with Ledger Live closed
 confirmation. This works for Nano S+, Stax, Flex and Apex P. Nano X does not accept apps loaded
 this way. [`tools/get_target_id.py`](tools/get_target_id.py) prints an ELF's target ID.
 
+The script first deletes any installed "Gno.land" app, then loads the new one. If the device is
+unplugged in between, the old app is gone: reconnect and run the script again.
+
 The functional tests expect the Speculos seed, so on a real device only the tests that derive
 nothing from it pass unchanged.
 
@@ -154,8 +159,8 @@ binaries and load the app without git, Docker or Python, on the same four device
 ## Branches and releases
 
 - `develop` is the integration branch: pull requests target it, and it is the branch Ledger
-  builds for its test providers. The one exception is the release pull request, from `develop`
-  to `main`.
+  builds for its test providers. The release pull request, from `develop` to `main`, is the
+  usual exception; the pull request template asks any other to say why.
 - `main` holds released code. A release merges `develop` into `main` with a merge commit, and a
   tag `x.y.z` on it triggers the release workflow. That is a convention: the workflow builds
   whatever commit the tag names, after that commit's host and functional tests pass.
@@ -164,7 +169,8 @@ binaries and load the app without git, Docker or Python, on the same four device
 ## Continuous Integration
 
 The following workflows run in [GitHub Actions](https://github.com/features/actions) on pull
-requests and on pushes to `develop` and `main`:
+requests and on pushes to `develop` and `main`. CodeQL skips a pull request that changes nothing
+but reference screens:
 
 * Ledger's guidelines enforcer, which an app must pass to be listed by Ledger
   ([ledger-app-workflows](https://github.com/LedgerHQ/ledger-app-workflows)). It requires, among
@@ -173,8 +179,9 @@ requests and on pushes to `develop` and `main`:
 * The build for all five devices in the
   [ledger-app-builder](https://github.com/LedgerHQ/ledger-app-builder) image, then the Ragger
   suite on each (see [tests/](tests/)).
-* The host-side parser tests, a check that `tests/vectors` is what the pinned gno produces, and
-  the tests of `tools/fingerprint`.
+* The host-side parser tests, a check that `tests/vectors/sign_docs.json` is what the pinned
+  gno produces, the tests of `tools/fingerprint` against `tests/vectors/fingerprints.json`, and
+  the tests of the installer bundle script.
 * CodeQL analysis (`security-and-quality` queries) of the Rust sources, workflows and test client.
 * ClusterFuzzLite fuzzing of the parser, signature conversion and source scanner: 5 minutes on a
   pull request, 10 on a push, and 5 hours weekly or on demand.

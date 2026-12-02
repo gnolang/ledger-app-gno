@@ -106,12 +106,19 @@ fn reviews_what_other_implementations_sign() {
 
 #[test]
 fn a_transaction_is_never_reviewed_as_a_proof() {
-    // A transaction whose other fields are all the proof's fixed ones.
+    // A transaction whose other fields are all the proof's fixed ones pays
+    // no fee, so it is no transaction either.
     let doc = concat!(
         r#"{"account_number":"0","chain_id":"gnoland-1","fee":{"amount":[],"gas":"0"},"memo":"","#,
         r#""msgs":[{"@type":"/auth.m_revoke_all_sessions","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"}],"sequence":"0"}"#,
     );
-    let r = parse(doc).unwrap();
+    assert_eq!(parse(doc).err(), Some(Error::InvalidCoins));
+    let paid = doc.replacen(
+        r#""amount":[]"#,
+        r#""amount":[{"amount":"1","denom":"ugnot"}]"#,
+        1,
+    );
+    let r = parse(&paid).unwrap();
     assert!(!r.off_chain);
     assert_eq!(
         fields(&r)[..3],
@@ -162,21 +169,29 @@ fn a_proof_is_one_message_and_nothing_else() {
         r#""from_address":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","#,
         r#""to_address":"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf"}"#
     );
-    assert!(
-        parse(&changed(msg, send)).is_ok(),
-        "the send alone is valid"
-    );
-    for msgs in [
-        format!("{msg},{msg}"),
-        format!("{msg},{send}"),
-        format!("{send},{msg}"),
+    // After a proof nothing follows. Before one, a transaction's message is
+    // refused for the fee a proof does not have.
+    for (msgs, err) in [
+        (format!("{msg},{msg}"), Error::InvalidValue),
+        (format!("{msg},{send}"), Error::InvalidValue),
+        (format!("{send},{msg}"), Error::InvalidCoins),
+        (send.to_string(), Error::InvalidCoins),
     ] {
-        assert_eq!(
-            parse(&changed(msg, &msgs)).err(),
-            Some(Error::InvalidValue),
-            "{msgs}"
-        );
+        assert_eq!(parse(&changed(msg, &msgs)).err(), Some(err), "{msgs}");
     }
+    // With a fee the send is a transaction, and the proof after it is refused.
+    let paid = |msgs: &str| {
+        changed(msg, msgs).replacen(
+            r#""amount":[]"#,
+            r#""amount":[{"amount":"1","denom":"ugnot"}]"#,
+            1,
+        )
+    };
+    assert!(parse(&paid(send)).is_ok(), "the send alone is valid");
+    assert_eq!(
+        parse(&paid(&format!("{send},{msg}"))).err(),
+        Some(Error::InvalidValue)
+    );
     expect_err(msg, "", Error::MissingKey);
 }
 
@@ -202,7 +217,7 @@ fn the_message_has_exactly_its_shape() {
     expect_err(
         r#""type":"sign/MsgSignData","#,
         r#""@type":"/auth.m_revoke_all_sessions","type":"sign/MsgSignData","#,
-        Error::UnknownKey,
+        Error::InvalidCoins,
     );
     expect_err(r#""type":"sign/MsgSignData","#, "", Error::UnknownKey);
     expect_err(
@@ -502,8 +517,10 @@ fn the_text_is_shown_whole_or_refused() {
 
     // The longest text at its widest on screen still fits the review: four
     // displayed characters for each byte of a non-ASCII character.
-    let wide = format!("{}\\nEND", "é".repeat((MAX_VALUE_LEN - 4) / 2));
+    let wide = format!("{}ü", "é".repeat(MAX_VALUE_LEN / 2 - 1));
+    assert_eq!(wide.len(), MAX_VALUE_LEN);
     let r = parse(&with_field("data", &wide)).unwrap();
-    let expected = format!("{}\\nEND", "\\xc3\\xa9".repeat((MAX_VALUE_LEN - 4) / 2));
+    let expected = format!("{}\\xc3\\xbc", "\\xc3\\xa9".repeat(MAX_VALUE_LEN / 2 - 1));
+    assert_eq!(expected.len(), 4 * MAX_VALUE_LEN);
     assert_eq!(r.fields.last().unwrap().value, expected);
 }

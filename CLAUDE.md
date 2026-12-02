@@ -36,7 +36,7 @@ Ledger hardware-wallet application for gno.land, named "Gno.land" on the device,
   - `schema.rs` — every accepted key, in amino's sorted order, with its review label and rank.
   - `mod.rs` — `Parser`: walks the schema, validates values, collects review fields, computes package fingerprints.
   - `encoding.rs` — bech32, base64, canonical decimals, GNOT amounts, UTC dates, escaping for display.
-  - `rules.rs` — the stateless checks gno makes before executing a message: names and paths of packages and files, realm paths, session allow-paths, and gno's limits.
+  - `rules.rs` — the stateless checks gno makes before executing a message: names and paths of packages and files, realm and deployment paths, session allow-paths, and gno's limits.
   - `signdata.rs` — the text, origin and purpose rules of a sign-data document (off-chain proof), as gno's `std.SignDataPayload` enforces them.
   - `source.rs` — single-pass Go tokenizer that pulls import paths and literal `g1` addresses out of package source for the review.
 - `src/crypto.rs` — key derivation, `g1` addresses and signing. `src/sig.rs` converts the SDK's DER signatures to tm2's 64-byte low-S form; it has no SDK dependency either, and `host-tests` tests it.
@@ -45,20 +45,20 @@ Ledger hardware-wallet application for gno.land, named "Gno.land" on the device,
 
 ### Signing flow
 
-`SIGN_TX` signs a transaction's sign doc or a sign-data document (an off-chain proof of address control); the parser tells them apart by the message (`"@type"` or `"type":"sign/MsgSignData"`) and sets `Review::off_chain`, which makes the review and its status page a message's. It opens a session with the path chunk. Each following chunk goes to a running SHA-256 and to `Parser::feed`, so the payload is never buffered. The last chunk triggers `Parser::finish`, the package-setting gate, the review and the signature. Any error the handler returns drops the session (`TxContext.session` is taken, not borrowed), so a half-fed parser can never be resumed. Commands the SDK answers itself never reach the handler and leave the session as it is (`docs/APDU.md`, "When a session closes").
+`SIGN_TX` signs a transaction's sign doc or a sign-data document (an off-chain proof of address control); the parser tells them apart by the message (`"@type"` or `"type":"sign/MsgSignData"`) and sets `Review::off_chain`, which makes the review and its status page a message's. It opens a session with the path chunk. Each following chunk goes to a running SHA-256 and to `Parser::feed`, so the payload is never buffered. The last chunk triggers `Parser::finish`, the package-setting gate, the review and the signature. Any error the handler returns drops the session (`TxContext.session` is taken, not borrowed), so a half-fed parser can never be resumed. Commands the SDK answers itself never reach the handler and leave the session as it is, except the BOLOS quit command, which exits the app (`docs/APDU.md`, "When a session closes").
 
 To support a new message type:
 
 1. Add its schema to `src/tx/schema.rs`, its review fields and any gate (`Review::blind`, `Review::runs_code`) to `src/tx/mod.rs`, and gno's stateless checks of it to `src/tx/rules.rs`.
-2. Add a case to `tools/vectors/main.go` and regenerate `tests/vectors/sign_docs.json` (and `tests/vectors/fingerprints.json` if it carries a package).
-3. Add expectations to `host-tests/tests/` and to `tests/standalone/test_sign_cmd.py`, and create its reference screens with `pytest --golden_run -k <test>` on every device.
+2. Add a case to `tools/vectors/main.go` and regenerate `tests/vectors/sign_docs.json`. If the case carries a package, add its fingerprint to `tests/vectors/fingerprints.json` by hand, under the case's name: no tool writes that file. `jq -r '.vectors[] | select(.name == "<case>") | .sign_bytes' tests/vectors/sign_docs.json | (cd tools/fingerprint && go run .)` prints it, and `host-tests` and `(cd tools/fingerprint && go test ./...)` both check the file against every vector that carries a package.
+3. Add expectations to `host-tests/tests/` and to `tests/standalone/test_sign_cmd.py`, and create its reference screens on every device, in the container of `tests/standalone/usage.md`, after building for that device: `pytest tests/standalone --device stax --golden_run -k test_sign_clear`, and likewise for `nanox`, `nanosp`, `flex` and `apex_p`.
 4. Describe it in `docs/GNO.instructions.md`, with its screens.
 
 ### UI (NBGL)
 
 - Home + settings: `show_home()` in `src/app_ui/menu.rs`, re-shown after each flow. It calls `nbgl_useCaseHomeAndSettings` directly with descriptors in static variables, because the SDK's `NbglHomeAndSettings` passes the action button's descriptor from its stack and Nano NBGL keeps that pointer.
 - "Show address" (`src/app_ui/show_address.rs`) starts from the home screen's button, inside `Comm::next_command`, so it chains NBGL's asynchronous use cases (keypad, address review, status) instead of the SDK's blocking screens, which need the `Comm`.
-- While "Show address" is on screen (`show_address::active`), the command loop answers every command `AppSW::Busy`.
+- While "Show address" is on screen (`show_address::active`), the command loop answers every command it is given `AppSW::Busy`. BOLOS commands are answered by the SDK and never reach the loop.
 - After a command that showed a review (`GET_PUBLIC_KEY` with confirmation, or the last `SIGN_TX` chunk), `show_status_and_home_if_needed` in `src/main.rs` shows the NBGL success or failure page and returns home. A payload refused for the Packages setting shows its own message and returns home. Other commands show nothing.
 - Icons are derived from the gnolang GitHub avatar, one per device size, in the same formats as the boilerplate's (1-bit for Nano and Apex P, 16-level grey on white for Stax and Flex).
 - `build.rs` pre-processes `icons/gno_14x14.gif` + `icons/mask_14x14.gif` into `glyphs/home_nano_nbgl.png` at compile time.
@@ -70,7 +70,7 @@ The generic embedded/Rust rules are imported above; the points below are this ap
 - `#![no_std]` — `extern crate alloc` is declared in `main.rs` (and in `host-tests/src/lib.rs`); use `alloc::{vec::Vec, string::String, format}`. Never reference `std::`.
 - Treat APDU bytes as untrusted input — validate lengths and structure before parsing.
 - Secrets derived from the seed must never be stored, exported, or shown to the user. `ECPrivateKey` zeroes itself on drop; keep keys scoped to the call that needs them.
-- Use `ledger_device_sdk::log::debug!` around APDU entry points, crypto calls, and parsing — these are the only way to debug on Speculos.
+- Use `ledger_device_sdk::log::debug!` around APDU entry points, crypto calls, and parsing. The logs appear in a build with the `debug` feature (`cargo ledger build nanosplus -- --features debug`); Speculos's GDB server is the other way to look inside a run.
 - The only blind-signing path is package messages behind the "Packages" setting. Do not add others.
 - `GET_PUBLIC_KEY` with `P1 = 0x00` returns the key without a screen, as wallets need to list accounts. Signing always goes through a review.
 

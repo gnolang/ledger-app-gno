@@ -132,6 +132,13 @@ fn a_file_that_overflows_the_review_is_refused_before_it_is_kept() {
     let (result, peak) = measure(&signer, with_last.as_bytes());
     assert_eq!(result, Err(Error::ReviewTooLarge));
     assert!(peak < BOUND, "peak {peak}");
+    // The refusal comes as the file's name closes. Up to the byte before,
+    // the scanner alone holds the imports; listing them would copy them.
+    let closes = with_last.find("zz_last.gno\"").unwrap() + "zz_last.gno".len();
+    let (held, before) = measure(&signer, &with_last.as_bytes()[..closes]);
+    assert_eq!(held, Err(Error::Truncated));
+    const IMPORTS: usize = 16 * 100;
+    assert!(peak < before + IMPORTS / 2, "{before} then {peak}");
     // Without the memo the same file is listed, so it is the budget that
     // refused it.
     let (signer, plain) = vector("addpkg");

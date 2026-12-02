@@ -7,8 +7,9 @@ from pathlib import Path
 from application_client.gno_command_sender import Errors
 
 ROOT = Path(__file__).parent.parent.parent
-# The SDK defines these two; the app reuses their values.
-SDK_WORDS = {"WrongApduLength": 0x6E03}
+# Words of the SDK's `StatusWords` that `AppSW` takes its values from. The
+# device tests check the value on the wire.
+SDK_WORDS = {"BadLen": 0x6E03}
 
 
 def squash(name: str) -> str:
@@ -22,7 +23,10 @@ def app_words() -> dict[str, int]:
     source = (ROOT / "src" / "main.rs").read_text(encoding="utf-8")
     body = source[source.index("pub enum AppSW {") : source.index("impl From<AppSW> for Reply")]
     words = {name: int(value, 16) for name, value in re.findall(r"^\s+(\w+) = (0x[0-9A-Fa-f]{4}),", body, re.M)}
-    words.update({name: value for name, value in SDK_WORDS.items() if f"{name} = " in body})
+    borrowed = re.findall(r"^\s+(\w+) = StatusWords::(\w+) as u16,", body, re.M)
+    words.update({name: SDK_WORDS[sdk_name] for name, sdk_name in borrowed})
+    # Every variant is one or the other.
+    assert len(words) == len(re.findall(r"^\s+\w+ = ", body, re.M))
     return {squash(name): value for name, value in words.items()}
 
 

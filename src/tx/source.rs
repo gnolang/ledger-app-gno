@@ -34,30 +34,28 @@ impl Findings {
         self.imports.iter().any(|p| p.as_slice() == path)
     }
 
-    /// Records an import path; returns whether it was new and listed.
-    pub fn add_import(&mut self, path: &[u8]) -> bool {
+    /// Lists an import path unless it is listed already or the list is full.
+    pub fn add_import(&mut self, path: &[u8]) {
         if self.has_import(path) {
-            return false;
+            return;
         }
         if self.imports.len() == MAX_IMPORTS {
             self.more_imports = true;
-            return false;
+            return;
         }
         self.imports.push(path.to_vec());
-        true
     }
 
-    /// Records an address; returns whether it was new and listed.
-    pub fn add_address(&mut self, addr: &[u8; ADDRESS_LEN]) -> bool {
+    /// Lists an address unless it is listed already or the list is full.
+    pub fn add_address(&mut self, addr: &[u8; ADDRESS_LEN]) {
         if self.addresses.contains(addr) {
-            return false;
+            return;
         }
         if self.addresses.len() == MAX_ADDRESSES {
             self.more_addresses = true;
-            return false;
+            return;
         }
         self.addresses.push(*addr);
-        true
     }
 }
 
@@ -107,10 +105,16 @@ pub struct Scanner {
     found: Findings,
 }
 
-/// Identifier characters, plus every non-ASCII byte so that a Unicode
+/// Identifier characters in code, plus every non-ASCII byte so that a Unicode
 /// identifier is never split into an ASCII keyword or address.
 fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+    is_text_word_byte(b) || b >= 0x80
+}
+
+/// Word characters inside a string literal, where text is no identifier: an
+/// address next to non-ASCII punctuation still stands alone.
+fn is_text_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 impl Default for Scanner {
@@ -250,7 +254,7 @@ impl Scanner {
     /// A byte inside a string literal: part of a possible address, and of the
     /// import path when one is being captured.
     fn literal_byte(&mut self, b: u8) {
-        if is_word_byte(b) {
+        if is_text_word_byte(b) {
             self.push_word(b);
         } else {
             self.end_word();

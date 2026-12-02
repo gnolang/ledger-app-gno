@@ -28,8 +28,18 @@ docker run --rm -v "$(pwd -P):/app" ghcr.io/ledgerhq/ledger-app-builder/ledger-a
            && pytest tests/standalone/ --tb=short -v --device nanosp"
 ```
 
-Ragger looks for a `.git` directory to find the repository's root. In a git worktree, where
-`.git` is a file, mount the main checkout or run from it.
+Ragger looks for a `.git` directory to find the repository's root. In a git worktree `.git` is
+a file that points outside the mounted tree, so mount the worktree's entries one by one without
+it and create an empty `/app/.git` in the container. Build the same way, so that the binary
+tested is the worktree's:
+
+```
+mounts=(); for entry in $(ls -A | grep -v '^\.git$'); do mounts+=(-v "$(pwd -P)/$entry:/app/$entry"); done
+docker run --rm "${mounts[@]}" ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest \
+  bash -c "mkdir -p /app/.git && cd /app && source /opt/venv/bin/activate \
+           && pip install -r tests/standalone/requirements.txt \
+           && pytest tests/standalone/ --tb=short -v --device nanosp"
+```
 
 ## On a real device
 
@@ -37,8 +47,10 @@ The suite is written for Speculos. It compares screens, drives buttons and touch
 emulator, and expects the keys of the Speculos seed, which the vectors are signed with. On a real
 device, with another seed, the signing and key tests fail, and the reviews wait for a person.
 
-Tests that persist a setting restore it: the `packages_enabled` fixture turns Packages on for a
-test and off again afterwards, whatever the test did.
+The `packages_enabled` fixture toggles the Packages setting before a test and again after it. It
+expects the setting off and the home screen showing when the test starts, as on a fresh Speculos,
+and leaves the setting off again if the test ends on the home screen. On a device where Packages
+is already on, it turns it off for the test.
 
 To try a build by hand, load it as the README describes ("Loading on a device"), on a Nano S+,
 Stax, Flex or Apex P, and open it. `--backend ledgerwallet` then sends the suite's commands to
@@ -54,11 +66,10 @@ Standard useful pytest options
     --tb=short      in case of errors, formats the test traceback in a readable way
 ```
 
-Custom pytest options
+Ragger's options. `pytest tests/standalone --help` lists them all, as the installed version
+defines them:
 ```
-    --device <device>           run the test on the specified device [nanox,nanosp,stax,flex,apex_p,all]. This parameter is mandatory
-    --backend <backend>         run the tests against the backend [speculos, ledgercomm, ledgerwallet]. Speculos is the default
-    --display                   on Speculos, enables the display of the app screen using QT
-    --golden_run                on Speculos, screen comparison functions will save the current screen instead of comparing
-    --log_apdu_file <filepath>  log all apdu exchanges to the file in parameter. The previous file content is erased
+    --device <device>   the device to run on: nanox, nanosp, stax, flex or apex_p. Mandatory
+    --backend <backend> speculos (the default), ledgercomm or ledgerwallet
+    --golden_run        on Speculos, save each compared screen as the reference instead of comparing
 ```

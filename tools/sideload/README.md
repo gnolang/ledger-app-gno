@@ -24,7 +24,10 @@ Ledger Live.
 3. Plug in your Ledger device, unlock it and stay on the dashboard (no app open). **Close Ledger Live** and
    any other wallet software using the device.
 4. Run the installer, replacing `FILE` with the downloaded file's name, and follow its instructions. It
-   asks you to confirm before it opens the device.
+   asks you to confirm before it opens the device, unless it is run with `--yes`. Installing replaces the
+   app: the installer first deletes the "Gno.land" app already on the device, then loads the new one. If
+   the device is unplugged or the installation fails in between, the old app is gone: reconnect the
+   device and run an installer you know works. The app holds no keys, so your accounts are not affected.
    - **Windows**: double-click it. If SmartScreen warns you, click *More info* → *Run anyway*.
    - **macOS**: in Terminal, run `chmod +x ~/Downloads/FILE; xattr -d com.apple.quarantine ~/Downloads/FILE; ~/Downloads/FILE`.
      The second command reports an error if the file was not quarantined, which is harmless.
@@ -34,7 +37,9 @@ Ledger Live.
    shows is the one the installer printed. Confirm the installation if the device asks. If the installer
    reports that the device lacks space, remove an app from the device and run it again.
 
-To remove the app, run the installer with `--uninstall`, or uninstall it from Ledger Live.
+To remove the app, run the installer with `--uninstall`, or uninstall it from Ledger Live. `--uninstall`
+needs an installer that has a build for the connected device, like installing. It deletes the app named
+"Gno.land" and prints no identifier to check.
 
 > [!WARNING]
 > Only use installers downloaded from this project's official GitHub releases. Installing an app from
@@ -57,19 +62,22 @@ maintainer re-runs a failed job, a release can be listed without them.
 
 ### Checking the download (optional)
 
-Each release lists the installers' checksums in `SHA256SUMS` and has a GitHub build provenance
-attestation, which proves that the file was built by this repository's CI:
+Once a release's installers are published, it lists their checksums in `SHA256SUMS`, and each installer
+has a GitHub build provenance attestation, which proves that the file was built by this repository's CI.
+Set `installer` to the downloaded file:
 
 ```bash
-gh attestation verify <file> --repo <owner>/<repo>
+installer=ledger-app-gno-installer-linux-x86_64
+gh attestation verify "$installer" --repo gnolang/ledger-app-gno
 ```
 
 ## For developers
 
 | File | Role |
 | :--- | :--- |
-| `make_bundle.py` | Packages `cargo ledger build` outputs (`<device>/release/<elf>` + `.apdu` + `.sha256`) into a bundle: one `<device>.apdu` per device and a `manifest.json` (target ID, API level, app hash, checksum). |
-| `ledger_installer.py` | Reads the device's target ID, picks the matching script, checks its checksum and replays it through the ledgerblue secure channel, like `cargo ledger build --load`. |
+| `make_bundle.py` | Packages `cargo ledger build` outputs (`<device>/release/<elf>` + `.apdu` + `.sha256`) into a bundle: one `<device>.apdu` per device and a `manifest.json` (target ID, API level, app hash, checksum). It accepts only the four sideloadable targets, each under its own target ID, and replaces the output directory only once the whole bundle is built. |
+| `ledger_installer.py` | Reads the device's target ID, picks the bundle entry with that ID, checks its script's checksum, prints the app identifier and replays the script through the ledgerblue secure channel, like `cargo ledger build --load`. The script deletes the installed app by name before it loads the new one. `--uninstall` is a separate path: it needs the same bundle entry for the connected device, then deletes the app by name, without reading the script or printing the identifier. `--yes` skips the prompts on the computer, not those on the device. `--list` prints the manifest's content without opening a device or checking the scripts. |
+| `test_make_bundle.py` | Tests of `make_bundle.py`: `python3 -m unittest discover -s tools/sideload -p "test_*.py"`. They need no device and no dependency. |
 | `requirements.txt` | Pinned `ledgerblue` (runtime) and `pyinstaller` (build). |
 
 [`sideload_installer.yml`](../../.github/workflows/sideload_installer.yml) builds the bundle and the four
@@ -80,7 +88,8 @@ executables, then publishes them with a `SHA256SUMS` file and build provenance a
 | Release tag (called by [`release.yml`](../../.github/workflows/release.yml) with the release binaries) | That GitHub release |
 | Manual run (*Actions* → *Build the sideload installer* → *Run workflow*, pick any branch) | Pre-release `build-<branch>` |
 
-Nothing is built automatically on pushes or pull requests.
+Pushing a release tag (`1.2.3`) starts `release.yml`, and so the installer build. Nothing is built on
+branch pushes or pull requests.
 
 Characters outside `A-Za-z0-9._-` in branch names become `-` in tag names, so two branches that differ only
 by those characters share the same pre-release, and deleting either branch deletes it.
@@ -98,12 +107,16 @@ these runs by hand, one at a time.
 Build the app first for each device to include, among `nanosplus`, `stax`, `flex` and `apex_p`
 (`cargo ledger build nanosplus`, see the main README; a Nano X build is skipped). The bundler looks under
 `target` for each `<device>/release/<elf>` with its `.apdu` and `.sha256` beside it, and bundles the devices
-it finds, which must all report the same app name and version. Then, on a machine that can reach the device
-over USB:
+it finds, which must all report the same app name and version. It refuses a build whose target name and
+target ID are not those of one of the four devices. `--source-ref` and `--commit` only record where the
+build comes from. `--official` records that the bundle is a release and also requires all four devices.
+A partial bundle installs and uninstalls only on the devices it holds. The output directory is replaced
+as a whole, and only when the bundle is complete; it must be a previous bundle, empty or absent. Then, on a
+machine that can reach the device over USB:
 
 ```bash
 pip install -r tools/sideload/requirements.txt
-python3 tools/sideload/make_bundle.py target build/sideload/bundle   # --source-ref/--commit/--official describe the build
+python3 tools/sideload/make_bundle.py target build/sideload/bundle   # add --source-ref, --commit or --official as above
 python3 tools/sideload/ledger_installer.py --bundle build/sideload/bundle      # add --verbose to log APDUs
 
 # Optional: freeze into a single executable in build/sideload/dist/ (use ';' instead of ':' on Windows)
