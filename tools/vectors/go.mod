@@ -2,7 +2,7 @@ module github.com/gnolang/ledger-app-gno/tools/vectors
 
 go 1.25.9
 
-require github.com/gnolang/gno v0.0.0-20261009192137-02606904e307
+require github.com/gnolang/gno v1.8.0
 
 require (
 	github.com/bits-and-blooms/bitset v1.24.4 // indirect

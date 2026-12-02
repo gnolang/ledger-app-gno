@@ -33,6 +33,66 @@ type vector struct {
 	Signature string `json:"signature"`
 }
 
+// signData is what a sign-data document states; see signDataPayload.
+type signData struct {
+	chainID, origin, purpose, data string
+	signer                         crypto.Address
+}
+
+// signDataPayload renders a sign-data document, the off-chain proof of
+// gnolang/gno#6322, as that change's std.SignDataPayload does. The pinned gno
+// does not have that function, so main checks this rendering against a payload
+// @cosmjs/amino signed for the same change. The fields are declared in sorted
+// key order, which is the order the document is signed in.
+func signDataPayload(d signData) string {
+	type value struct {
+		Data    string `json:"data"`
+		Origin  string `json:"origin"`
+		Purpose string `json:"purpose"`
+		Signer  string `json:"signer"`
+	}
+	type msg struct {
+		Type  string `json:"type"`
+		Value value  `json:"value"`
+	}
+	type fee struct {
+		Amount []struct{} `json:"amount"`
+		Gas    string     `json:"gas"`
+	}
+	bz, err := json.Marshal(struct {
+		AccountNumber string `json:"account_number"`
+		ChainID       string `json:"chain_id"`
+		Fee           fee    `json:"fee"`
+		Memo          string `json:"memo"`
+		Msgs          []msg  `json:"msgs"`
+		Sequence      string `json:"sequence"`
+	}{
+		AccountNumber: "0",
+		ChainID:       d.chainID,
+		Fee:           fee{Amount: []struct{}{}, Gas: "0"},
+		Msgs:          []msg{{"sign/MsgSignData", value{d.data, d.origin, d.purpose, d.signer.String()}}},
+		Sequence:      "0",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(bz)
+}
+
+// cosmjsSignData is the "escapes" vector of gno's tm2/pkg/std/signdata_test.go
+// and the bytes @cosmjs/amino signed for it.
+var cosmjsSignData = signData{
+	chainID: "gnoland-1",
+	origin:  "https://gno.land",
+	purpose: "auth/SignIn",
+	data:    "Sign in to <gno.land> & \"Gnoland\"\npath: C:\\gno\nnonce: 9UQVko4o",
+	signer:  crypto.MustAddressFromString("g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"),
+}
+
+const cosmjsSignDataPayload = `{"account_number":"0","chain_id":"gnoland-1","fee":{"amount":[],"gas":"0"},"memo":"",` +
+	`"msgs":[{"type":"sign/MsgSignData","value":{"data":"Sign in to \u003cgno.land\u003e \u0026 \"Gnoland\"\npath: C:\\gno\nnonce: 9UQVko4o",` +
+	`"origin":"https://gno.land","purpose":"auth/SignIn","signer":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"}}],"sequence":"0"}`
+
 type output struct {
 	Mnemonic string   `json:"mnemonic"`
 	Path     string   `json:"path"`
@@ -133,8 +193,8 @@ func main() {
 			bank.MsgSend{FromAddress: signer, ToAddress: other, Amount: ugnot(1)},
 		}},
 		// Every class of character Go's JSON encoder escapes, plus raw
-		// Unicode and an invalid byte, which gno replaces with U+FFFD.
-		{"memo_escapes", std.NewFee(100000, std.Coin{}), "q\"b\\ \b\t\n\f\r \x00\x1f \x7f <a&b> \u2028\u2029 é😀 bad:\xff", []std.Msg{
+		// Unicode. gno refuses a payload holding invalid UTF-8.
+		{"memo_escapes", std.NewFee(100000, std.Coin{}), "q\"b\\ \b\t\n\f\r \x00\x1f \x7f <a&b> \u2028\u2029 é😀 \ufffd", []std.Msg{
 			bank.MsgSend{FromAddress: signer, ToAddress: other, Amount: ugnot(1)},
 		}},
 		{"call", std.NewFee(2000000, std.NewCoin("ugnot", 1000000)), "", []std.Msg{
@@ -174,6 +234,9 @@ func main() {
 		{"run", std.NewFee(5000000, std.NewCoin("ugnot", 5000000)), "", []std.Msg{
 			vm.MsgRun{Caller: signer, Package: run},
 		}},
+		{"run_max_send", std.NewFee(5000000, std.NewCoin("ugnot", 5000000)), "", []std.Msg{
+			vm.MsgRun{Caller: signer, Package: run, MaxSend: ugnot(250000)},
+		}},
 		{"addpkg_highlights", std.NewFee(5000000, std.NewCoin("ugnot", 5000000)), "", []std.Msg{
 			vm.MsgAddPackage{Creator: signer, Package: tipjar, Send: ugnot(1000000)},
 		}},
@@ -201,6 +264,28 @@ func main() {
 			panic(err)
 		}
 		out.Vectors = append(out.Vectors, vector{c.name, string(bz), hex.EncodeToString(sig)})
+	}
+
+	if got := signDataPayload(cosmjsSignData); got != cosmjsSignDataPayload {
+		fmt.Fprintf(os.Stderr, "sign-data rendering differs from @cosmjs/amino's:\n%s\n%s\n", got, cosmjsSignDataPayload)
+		os.Exit(1)
+	}
+	proofs := []struct {
+		name string
+		doc  signData
+	}{
+		{"sign_data", signData{"test-chain", "https://gno.land", "auth/SignIn", "Sign in to gno.land\nnonce: 9UQVko4o", signer}},
+		// Every character the document escapes, non-ASCII text, a
+		// right-to-left override, and an origin with an IPv6 host and a port.
+		{"sign_data_escapes", signData{"test-chain", "http://[::1]:26657", "v1.link-account_2", "Link <gno.land> & \"Gnoland\"\npath: C:\\gno\n서명 🔑 \u202e", signer}},
+	}
+	for _, p := range proofs {
+		bz := []byte(signDataPayload(p.doc))
+		sig, err := key.Sign(bz)
+		if err != nil {
+			panic(err)
+		}
+		out.Vectors = append(out.Vectors, vector{p.name, string(bz), hex.EncodeToString(sig)})
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

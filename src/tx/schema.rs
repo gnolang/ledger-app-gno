@@ -2,8 +2,9 @@
 //!
 //! Entries are listed in amino's sorted key order, which the parser enforces.
 //! A key that is not listed is rejected. Field definitions mirror upstream gno:
-//! `tm2/pkg/std/doc.go`, `tm2/pkg/sdk/{bank,auth}/msgs.go` and
-//! `gno.land/pkg/sdk/vm/msgs.go`.
+//! `tm2/pkg/std/doc.go`, `tm2/pkg/sdk/{bank,auth}/msgs.go`,
+//! `gno.land/pkg/sdk/vm/msgs.go` and, for the sign-data document,
+//! `tm2/pkg/std/signdata.go`.
 
 #[derive(Clone, Copy)]
 pub enum Node {
@@ -33,6 +34,13 @@ pub struct Entry {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Leaf {
     TypeTag,
+    /// The `type` of a sign-data document's message, where a transaction's
+    /// message has `@type`.
+    SignDataType,
+    /// The text a sign-data document proves the signer read.
+    SignDataText,
+    Origin,
+    Purpose,
     ChainId,
     AccountNumber,
     Sequence,
@@ -52,6 +60,8 @@ pub enum Leaf {
     /// A VM message's storage-deposit cap. gno only reads its `ugnot` amount
     /// and falls back to the chain default when that is zero.
     MaxDeposit,
+    /// What a script may send out of its caller's account, in all.
+    MaxSend,
     SpendLimit,
     SpendPeriod,
     Text(&'static str, u16),
@@ -79,6 +89,7 @@ pub enum MessageKind {
     CreateSession,
     RevokeSession,
     RevokeAllSessions,
+    SignData,
 }
 
 pub struct MessageInfo {
@@ -104,12 +115,16 @@ pub mod rank {
     pub const PKG_HEIGHT: u16 = 19;
     pub const REALM: u16 = 20;
     pub const FUNC: u16 = 21;
+    pub const ORIGIN: u16 = 30;
+    pub const PURPOSE: u16 = 31;
+    pub const SIGN_DATA_TEXT: u16 = 32;
     /// Arguments take `ARGS + n` for the n-th argument.
     pub const ARGS: u16 = 100;
     pub const TO: u16 = 1000;
     pub const AMOUNT: u16 = 1001;
     pub const SEND: u16 = 1002;
-    pub const MAX_DEPOSIT: u16 = 1003;
+    pub const MAX_SEND: u16 = 1003;
+    pub const MAX_DEPOSIT: u16 = 1004;
     pub const SESSION_KEY: u16 = 1010;
     pub const ALLOW_PATH: u16 = 1011;
     pub const EXPIRES: u16 = 1012;
@@ -142,7 +157,7 @@ const MAX_DEPOSIT: Node = Node::Str(Leaf::MaxDeposit);
 const SIGNER: Node = Node::Str(Leaf::Signer);
 const SESSION_KEY: Node = Node::Typed(Typed::PubKey);
 
-pub static TYPE_ONLY: &[Entry] = &[req("@type", Node::Str(Leaf::TypeTag))];
+static TYPE_ONLY: &[Entry] = &[req("@type", Node::Str(Leaf::TypeTag))];
 
 static FEE_COIN: &[Entry] = &[
     req("amount", Node::Str(Leaf::FeeAmount)),
@@ -154,6 +169,30 @@ static FEE: &[Entry] = &[
     req("gas", Node::Str(Leaf::Gas)),
 ];
 static MESSAGE_NODE: Node = Node::Typed(Typed::Message);
+
+/// How a message may open. Amino writes a transaction's message with `@type`;
+/// only a sign-data document's has `type`, which is why the chain can never
+/// take one for a transaction.
+static MESSAGE_TAG: &[Entry] = &[
+    opt("@type", Node::Str(Leaf::TypeTag)),
+    opt("type", Node::Str(Leaf::SignDataType)),
+];
+static SIGN_DATA_VALUE: &[Entry] = &[
+    req("data", Node::Str(Leaf::SignDataText)),
+    req("origin", Node::Str(Leaf::Origin)),
+    req("purpose", Node::Str(Leaf::Purpose)),
+    req("signer", SIGNER),
+];
+/// What follows the `type` of a sign-data message.
+pub static SIGN_DATA_MESSAGE: &[Entry] = &[req("value", Node::Obj(SIGN_DATA_VALUE))];
+
+/// The keys a typed object may start with, before its tag selects the rest.
+pub fn tag_entries(kind: Typed) -> &'static [Entry] {
+    match kind {
+        Typed::Message => MESSAGE_TAG,
+        Typed::PubKey | Typed::PackageType => TYPE_ONLY,
+    }
+}
 
 pub static SIGN_DOC: &[Entry] = &[
     req("account_number", Node::Str(Leaf::AccountNumber)),
@@ -208,6 +247,7 @@ static MSG_ADD_PACKAGE: &[Entry] = &[
 static MSG_RUN: &[Entry] = &[
     req("caller", SIGNER),
     req("max_deposit", MAX_DEPOSIT),
+    opt("max_send", Node::Str(Leaf::MaxSend)),
     req("package", Node::Obj(PACKAGE)),
     req("send", SEND),
 ];

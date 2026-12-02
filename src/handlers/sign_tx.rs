@@ -21,6 +21,8 @@ pub struct TxContext {
     /// the review: Nano X has too little stack for it next to NBGL.
     session: Option<Box<Session>>,
     review_finished: bool,
+    /// Whether the last review was of an off-chain proof, not a transaction.
+    reviewed_off_chain: bool,
 }
 
 impl TxContext {
@@ -28,11 +30,17 @@ impl TxContext {
         TxContext {
             session: None,
             review_finished: false,
+            reviewed_off_chain: false,
         }
     }
 
     pub fn finished(&self) -> bool {
         self.review_finished
+    }
+
+    /// Whether the review that finished showed an off-chain proof.
+    pub fn off_chain(&self) -> bool {
+        self.reviewed_off_chain
     }
 
     /// Drops any half-received transaction.
@@ -56,7 +64,8 @@ fn parse_error(e: tx::Error) -> AppSW {
 ///
 /// The first chunk carries the derivation path and opens a session; every
 /// later chunk is hashed and parsed as it arrives, so the payload is never
-/// held in memory. Any error closes the session: a host that wants to retry
+/// held in memory. The payload is a transaction's sign doc or a sign-data
+/// document, which the parser tells apart and the review names. Any error closes the session: a host that wants to retry
 /// starts again from the path chunk.
 pub fn handler_sign_tx<'a>(
     command: Command<'a>,
@@ -94,6 +103,7 @@ pub fn handler_sign_tx<'a>(
     };
     let comm = command.into_comm();
     ctx.review_finished = true;
+    ctx.reviewed_off_chain = review.off_chain;
 
     if review.runs_code && Settings.get_element(SETTING_PACKAGE_TX) == 0 {
         ui_display_package_disabled(comm);
