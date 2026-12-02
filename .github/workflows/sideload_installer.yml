@@ -115,7 +115,7 @@ jobs:
             $([ "${OFFICIAL}" = "true" ] && echo --official)
 
       - name: Upload bundle
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.BUNDLE_ARTIFACT }}
           path: bundle
@@ -166,7 +166,7 @@ jobs:
         run: ./dist/${INSTALLER_NAME}-${{ matrix.suffix }} --list
 
       - name: Upload installer
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: sideload_installer-${{ matrix.suffix }}
           path: dist/*
