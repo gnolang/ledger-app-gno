@@ -8,13 +8,14 @@ describing each of them, so the installer never has to parse an ELF or rebuild l
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import re
-import shutil
 import sys
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 try:
@@ -82,23 +83,38 @@ def check_target(device: str, target_id: str) -> None:
         raise SystemExit(f"Unsupported target {device} ({target_id}). Supported targets: {supported}")
 
 
-def is_bundle(directory: Path) -> bool:
-    """Tell whether `directory` holds a manifest of this tool and the scripts it names, and nothing else."""
+def bundle_files(directory: Path) -> set[str] | None:
+    """Return the file names of the bundle in `directory`, none for an empty one, or None if it holds anything else."""
+    content = list(directory.iterdir())
+    if not content:
+        return set()
     manifest_path = directory / MANIFEST_NAME
     if manifest_path.is_symlink() or not manifest_path.is_file():
-        return False
+        return None
     try:
         manifest = json.loads(manifest_path.read_bytes())
     except ValueError:
-        return False
+        return None
     if not isinstance(manifest, dict) or manifest.keys() != MANIFEST_KEYS or manifest["schema"] != MANIFEST_SCHEMA:
-        return False
+        return None
     entries = manifest["apps"]
     if not isinstance(entries, list) or not all(isinstance(entry, dict) and entry.keys() == ENTRY_KEYS for entry in entries):
-        return False
+        return None
     expected = {MANIFEST_NAME} | {entry["apdu_file"] for entry in entries if isinstance(entry["apdu_file"], str)}
-    content = list(directory.iterdir())
-    return {path.name for path in content} == expected and all(path.is_file() and not path.is_symlink() for path in content)
+    if {path.name for path in content} != expected or any(path.is_symlink() or not path.is_file() for path in content):
+        return None
+    return expected
+
+
+def remove_files(directory: Path, names: Iterable[str]) -> None:
+    """Remove `names` from `directory`, then the directory if nothing else is in it."""
+    for name in names:
+        with contextlib.suppress(OSError):
+            (directory / name).unlink()
+    try:
+        directory.rmdir()
+    except OSError:
+        print(f"Left {directory} in place: it holds files this tool did not write", file=sys.stderr)
 
 
 def replace_bundle(out_dir: Path, files: dict[str, bytes]) -> None:
@@ -107,40 +123,48 @@ def replace_bundle(out_dir: Path, files: dict[str, bytes]) -> None:
     out_dir = Path(os.path.abspath(out_dir))
     if out_dir.is_symlink():
         raise SystemExit(f"Refusing to replace {out_dir}: it is a symbolic link")
-    if out_dir.exists():
-        if not out_dir.is_dir() or (any(out_dir.iterdir()) and not is_bundle(out_dir)):
-            raise SystemExit(
-                f"Refusing to replace {out_dir}: it is neither an empty directory nor a bundle holding only its own files"
-            )
+    if out_dir.exists() and (not out_dir.is_dir() or bundle_files(out_dir) is None):
+        raise SystemExit(
+            f"Refusing to replace {out_dir}: it is neither an empty directory nor a bundle holding only its own files"
+        )
 
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     work_dir = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.", dir=out_dir.parent))
+    staged = work_dir / "new"
     previous = work_dir / "old"
+    previous_files: set[str] | None = None
     moved_aside = False
     installed = False
     try:
-        staged = work_dir / "new"
         staged.mkdir()
         for name, content in files.items():
             (staged / name).write_bytes(content)
 
-        if out_dir.exists():
+        if os.path.lexists(out_dir):
             moved_aside = True
             out_dir.rename(previous)
-            # The directory may have changed since it was checked.
-            if any(previous.iterdir()) and not is_bundle(previous):
+            # The entry may have changed since it was checked. A symlink is not followed: it may no longer resolve from here.
+            if not previous.is_symlink() and previous.is_dir():
+                previous_files = bundle_files(previous)
+            if previous_files is None:
                 raise SystemExit(f"Refusing to replace {out_dir}: its content changed while the bundle was built")
         staged.rename(out_dir)
         installed = True
     finally:
-        if moved_aside and not installed and previous.exists():
+        if moved_aside and not installed and os.path.lexists(previous):
             # A failed restoration leaves the work directory in place: it holds the only copy.
             try:
                 previous.rename(out_dir)
             except BaseException:
                 print(f"The previous bundle was not restored. It is in {previous}: move it back to {out_dir}", file=sys.stderr)
                 raise
-        shutil.rmtree(work_dir, ignore_errors=True)
+        # Only files known to be this tool's are removed: anything else found there stays.
+        if installed and previous_files is not None:
+            remove_files(previous, previous_files)
+        if staged.is_dir():
+            remove_files(staged, files)
+        with contextlib.suppress(OSError):
+            work_dir.rmdir()
 
 
 def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) -> dict:

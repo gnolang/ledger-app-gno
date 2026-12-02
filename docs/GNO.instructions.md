@@ -11,7 +11,7 @@ the `allinbits/gno` fork): `tm2/` for keys, the sign doc, `auth` and `bank`; `gn
 for the VM messages.
 
 Two pins are authoritative: gno `v1.8.0` (`fc79041`, 2026-11-17) for transactions, which
-`tools/vectors/go.mod` and CI enforce, and
+`tools/vectors/go.mod` names and whose rendering of the vectors CI compares with the file, and
 [gnolang/gno#6322](https://github.com/gnolang/gno/pull/6322) at `d5bb152` (2026-12-02) for
 "Off-chain proofs". Where this file and the Go code at those pins disagree, the Go code wins and
 this file is fixed in the same change. Adopting a later upstream rule means moving the pin,
@@ -32,9 +32,11 @@ regenerating the vectors and updating this file together.
 - "Show address" on the home screen lets the user check an address without a host: they type an
   account, then an index, on two keypads, and the device shows the address and path for
   `m/44'/118'/account'/0/index`. Back on the index keypad returns to the account keypad, and
-  back on the account keypad to the home screen. An entry that is not 1 to 7 digits ends on
-  "Invalid account" or "Invalid address index", and a failed derivation on "Could not derive
-  the address"; each returns home without showing an address. None is a host status. Each
+  back on the account keypad to the home screen. The keypad itself takes no more than seven
+  digits and validates none: an eighth is ignored. Should NBGL ever hand over anything else, the
+  flow ends on "Invalid account" or "Invalid address index", and a failed derivation on "Could
+  not derive the address"; each returns home without showing an address. None is a host
+  status. Each
   keypad takes 1 to 7 digits (up to 9,999,999), because Nano's NBGL keypad keeps the entry in
   8 bytes and displays it as a C string. Larger numbers remain reachable over `GET_PUBLIC_KEY`.
   While the flow is on screen the app answers every command it is given `0x6901`, so no host
@@ -51,8 +53,10 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
 ```
 
 - `uint64`/`int64` values are JSON **strings** holding a canonical decimal: digits only, no sign,
-  no leading zero. `account_number` and `sequence` are unsigned 64-bit. `gas` is at most
-  `2^60 - 1` (`maxGasWanted` in `tm2/pkg/std/tx.go`). `pkg_height` and `expires_at` are from 0 to
+  no leading zero. `account_number` and `sequence` are unsigned 64-bit. A transaction's `gas`
+  is from 1 to `2^60 - 1` (`maxGasWanted` in `tm2/pkg/std/tx.go`): the ante handler charges gas
+  for each byte of a transaction, so zero can never do. The device checks that it is not zero,
+  not that it is enough. `pkg_height` and `expires_at` are from 0 to
   `2^63 - 1`.
 - `chain_id` is not empty and, in a transaction, at most 50 bytes (`MaxChainIDLen`).
 - `account_number` is checked and signed but not shown. It identifies the account on its chain,
@@ -85,8 +89,8 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
 ## Signature
 
 - ECDSA secp256k1 over `SHA-256(sign_bytes)`, not the Keccak-256 the boilerplate used.
-- Return a 64-byte `R || S` signature with low-S. tm2 rejects any other length, and the cgo
-  verifier rejects high-S. Do not return DER.
+- Return a 64-byte `R || S` signature with low-S. tm2 rejects any other length, and both of its
+  verifiers reject high-S. Do not return DER.
 
 ## Messages
 
@@ -114,13 +118,16 @@ the checks gno makes on a message without chain state (`src/tx/rules.rs`):
 - each message's `ValidateBasic`;
 - of `Tx.ValidateBasic`, what a sign doc holds: the gas limit and the fee. Signatures are not
   part of it;
+- three bounds that hold on every chain, whatever its parameters: a gas limit above zero, a
+  package path of at most 256 bytes wherever a message names one, and packages that fit the
+  largest transaction a chain can be set to take;
 - tm2's `MemPackage.ValidateBasic`, and of the GnoVM's `ValidateMemPackageAny` the rules about a
   package's name, path and file names;
 - the VM keeper's checks of a deployment's path, files and coins;
 - the session rules of the auth handler and of `gno.land/pkg/gnoland/allow_paths.go`.
 
 Two of those checks are applied in part. A function name's non-ASCII characters are not
-classified (see `m_call` below), and a session key is not checked to be a point of the curve,
+classified, as letters or by case (see `m_call` below), and a session key is not checked to be a point of the curve,
 which gno does not check either.
 
 The device does not apply what needs chain state or a Go parser: balances, existing accounts and
@@ -144,7 +151,8 @@ still be refused by the chain for those reasons.
   denom, coins separated by `,`, denoms in strictly ascending order (so no duplicates). A denom is
   3 to 274 bytes (`MaxDenomLength`): a lowercase letter or `/`, then lowercase letters, digits and
   `_ . : / -`. `ugnot` amounts are shown as GNOT (1 GNOT = 1,000,000 ugnot) using integer
-  arithmetic only, other denoms as written.
+  arithmetic only. Other denoms keep their amount and name, with a space between, and coins are
+  separated by a comma and a space: `12foo,3xyz` is shown as `12 foo, 3 xyz`.
 - `MsgSend`: `amount` is not empty, and `to_address` is a lowercase `g1` address with a valid
   checksum other than the all-zero address.
 - `m_call`: `pkg_path` is a realm path as gno's `IsRealmPath` defines it and not an internal one
@@ -152,9 +160,13 @@ still be refused by the chain for those reasons.
   labels of lowercase letters, digits and `-`, a top-level domain of 2 to 63 lowercase letters,
   and names that start with a lowercase letter and continue in lowercase letters and digits, with
   single `_` or `-` only between two of them. With more than one name it does not end in `_test`.
-  `func` is a Go identifier and not a keyword. Its ASCII characters are checked exactly; non-ASCII
+  The path is at most 256 bytes, as no package has a longer one. `func` is a Go identifier, not
+  a keyword, and exported: it starts with an uppercase letter, which the VM requires of a
+  function called from outside its package. Its ASCII characters are checked exactly; non-ASCII
   ones are let through, since the device carries no Unicode tables, and the chain refuses those
-  that are not letters or digits. Each of `args` is shown under "Arg N", escaped like every other
+  that are not letters or digits, or a first one that is not uppercase. `send` is credited to
+  the realm called. gno undoes the whole call when the realm's code never looks at the coins
+  sent with it, which the device cannot foresee. Each of `args` is shown under "Arg N", escaped like every other
   value and never interpreted.
 - `max_deposit` (`m_call`, `m_addpkg`, `m_run`) is either empty, shown as "Chain default", or a
   single positive `ugnot` coin. This is narrower than gno, by design. When a message executes,
@@ -167,7 +179,8 @@ still be refused by the chain for those reasons.
   the whole run. Absent, the chain refuses every such send in a live transaction, shown as "None
   (cannot send coins)". gno lifts the cap in one case only: a run without `max_send` replayed
   from a past chain's history, at a block height above zero. Present, it is a valid, non-empty coin set, shown in full.
-- `m_enable_pkg` and `m_reject_pkg`: `pkg_path` is not empty.
+- `m_enable_pkg` and `m_reject_pkg`: `pkg_path` is not empty, which is all gno's `ValidateBasic`
+  asks of it, and at most 256 bytes, since no package can be parked at a longer path.
 - `m_enable_pkg` alone has `pkg_hash` and `pkg_height`; in an `m_reject_pkg` they are unknown
   keys. `pkg_hash` is exactly 64 lowercase hex characters and is shown in full: it is the
   `PackageContentHash` the approver is vouching for. `pkg_height` is shown, with a warning when it
@@ -239,8 +252,10 @@ works like this:
      (`LICENSE.txt`, never `LICENSE.TXT` or `License.txt`). An `m_addpkg` has a file named exactly
      `gnomod.toml` and none named `gno.mod`, which gno has deprecated and refuses in a
      deployment. The module file is at most 4096 bytes: `gnomod.toml`, or in an `m_run` without
-     one, `gno.mod`. A larger one returns `TX_PARSING_FAIL` when its name closes, or for
-     `gno.mod` when the package closes. Names are in strictly ascending byte order, and no two differ by case alone.
+     one, `gno.mod`; next to a `gnomod.toml` gno does not read an `m_run`'s `gno.mod`, whatever
+     its size. A larger one returns `TX_PARSING_FAIL` when its name closes, or for `gno.mod`
+     when the package closes. For an `m_run` the chain then writes its own `gnomod.toml`, with
+     the assigned path, over the one submitted: the fingerprint covers the files as submitted. Names are in strictly ascending byte order, and no two differ by case alone.
      To check the latter in bounded memory the device remembers at most 16 names that hold an
      uppercase letter, and refuses a package with more.
    - At least one file is one the chain executes: a `.gno` file other than `*_test.gno` and
@@ -383,8 +398,11 @@ message:
   verifier sorts its keys and compacts it, rebuilds the canonical bytes from the five values it
   holds, and requires the two to be equal. It refuses a key repeated in any object of the
   proof, its envelope included, counting keys that differ only by case as the same, as Go's
-  JSON reader does. It checks the signature over the canonical bytes under the proof's public
-  key, and checks that this key's address is the document's `signer`. A
+  JSON reader does. Sorting and compacting mean decoding every value and writing it again as
+  gno's `SortJSON` does, so that `"\u0061"` and `"a"` come out alike. The key is a
+  `/tm.PubKeySecp256k1` of 33 bytes and no other type, and the signature 64 bytes with a low S.
+  The verifier checks the signature over the canonical bytes under that key, and checks that
+  the key's address is the document's `signer`. A
   service that compares the `signer` text alone accepts a proof signed by any key. It then
   checks what the function returns: that the chain ID, origin and purpose are its own, that the
   signer is the address it expects, and that the text is a challenge it issued, has not expired
@@ -394,7 +412,8 @@ message:
   another service. The device's own check of `signer` protects the proofs this device signs;
   a service receives proofs from any signer.
 
-The review is a message review ("Review message", "Sign message", then "Message signed"), never a
+The review is a message review ("Review message to sign on Gno.land", "Sign message on
+Gno.land?", then "Message signed"), never a
 transaction review. It shows, in order: "Type" ("Off-chain proof"), "Origin",
 "Purpose", "Chain ID", "Signer" and "Message", the text. There is no sequence, fee, gas or memo to
 show, because they are fixed. The text always comes last, where a long one is paged through without pushing the other fields away. Its line feeds are
@@ -426,7 +445,7 @@ included, and any other instruction closes it, so the app checks the CLA itself 
 through `Comm::set_expected_cla`, which would answer before the app could react. What the SDK
 answers on its own never reaches the app and leaves a session as it is: a frame it refuses, a
 command sent while another waits for the user or while a status page is up (`0x6901`), and the
-BOLOS request for the app's name and version. The BOLOS quit command exits the app, and the
+BOLOS request for the app's name and version, like any BOLOS instruction but quit. The BOLOS quit command exits the app, and the
 session with it. During "Show address" a command does reach the app, which answers it `0x6901`
 and leaves the session as it is. The app exits if it cannot deliver its own reply; the SDK
 sends its own answers without that check.
@@ -438,8 +457,13 @@ has to be kept for the review:
 
 - 512 decoded bytes per string value (`TX_TOO_LARGE` beyond). File names are limited to 256
   bytes, as gno limits them. File bodies are streamed and only counted, a module file's
-  excepted (4096 bytes). The counters end at 4,294,967,295 files and `2^64 - 1` bytes of bodies
-  (`TX_TOO_LARGE` beyond); the hash of the payload ends earlier, at `2^61 - 1` bytes.
+  excepted (4096 bytes).
+- 8,257,536 decoded bytes of file names and bodies over all the packages of a transaction
+  (`TX_TOO_LARGE` at the byte beyond). This is `MaxBlockDataBytesLimit` less
+  `MaxBlockOverheadBytes`, the most a chain can set as the size of a whole encoded transaction,
+  so a payload over it could never be included; one just under it is still too large for a
+  chain once its envelope is counted. It also keeps the payload far below any length the
+  device's SHA-256 could not hash.
 - 3072 bytes of review. Each field costs its label, its value as displayed (escapes included)
   and 2 bytes. A value of non-ASCII text displays four characters per byte, as does each space
   shown as `\x20`: the first and last of a value, or of a line of a proof's text, and one that
@@ -503,7 +527,7 @@ default).
 
 ### Send
 
-`/bank.MsgSend`: the sequence and the signing account first, then recipient, amount in GNOT, fee, gas and chain ID. Every transaction review starts with the sequence and the signer.
+`/bank.MsgSend`: after the title page, the sequence and the signing account, then recipient, amount in GNOT, fee, gas and chain ID. The sequence and the signer are the first two fields of every transaction review.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00000.png" width="96" alt="test_sign_clear_send 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00001.png" width="96" alt="test_sign_clear_send 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00002.png" width="96" alt="test_sign_clear_send 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00003.png" width="96" alt="test_sign_clear_send 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00004.png" width="96" alt="test_sign_clear_send 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00005.png" width="96" alt="test_sign_clear_send 5"></p>
 
@@ -581,7 +605,7 @@ Warnings for `*` allow-paths (which include scripts, so the Packages setting is 
 
 ### Run script
 
-`/vm.m_run`: the warning "Script acts as your account. Only coin sends are capped", the path the chain assigns, what the run sends to its own account and what the script may send out of it.
+`/vm.m_run`: the warning "Script acts as your account. Only coin sends are capped", "(assigned by chain)" for the path, what the run sends to its own account and what the script may send out of it.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_package_run/warning/00000.png" width="96" alt="test_sign_package_run 0"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00000.png" width="96" alt="test_sign_package_run 1"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00001.png" width="96" alt="test_sign_package_run 2"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00002.png" width="96" alt="test_sign_package_run 3"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00003.png" width="96" alt="test_sign_package_run 4"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00004.png" width="96" alt="test_sign_package_run 5"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00005.png" width="96" alt="test_sign_package_run 6"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00006.png" width="96" alt="test_sign_package_run 7"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00007.png" width="96" alt="test_sign_package_run 8"></p>
 

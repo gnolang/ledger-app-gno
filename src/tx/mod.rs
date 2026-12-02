@@ -211,6 +211,9 @@ pub struct Parser<H: Hashes> {
     memo: String,
     sequence: String,
     package: Option<PackageState<H>>,
+    /// Decoded bytes of the file names and bodies of every package so far,
+    /// which a transaction cannot be smaller than.
+    package_bytes: u64,
 }
 
 impl<H: Hashes> Parser<H> {
@@ -237,6 +240,7 @@ impl<H: Hashes> Parser<H> {
             memo: String::new(),
             sequence: String::new(),
             package: None,
+            package_bytes: 0,
         }
     }
 
@@ -546,11 +550,12 @@ impl<H: Hashes> Parser<H> {
                 self.push_display("Realm", &v, rank::REALM)?;
             }
             Leaf::Function => {
-                rules::check_identifier(&v)?;
+                rules::check_function_name(&v)?;
                 self.push_display("Function", &v, rank::FUNC)?;
             }
             Leaf::PkgTarget => {
-                if v.is_empty() {
+                // No package has an empty path or one over gno's limit.
+                if v.is_empty() || v.len() > rules::MAX_NAME_LEN {
                     return Err(Error::InvalidValue);
                 }
                 self.push_display("Package", &v, rank::PKG_PATH)?;
@@ -711,6 +716,17 @@ impl<H: Hashes> Parser<H> {
         self.push_display(LABEL, path, rank::PKG_PATH)
     }
 
+    /// Counts bytes a package adds to its transaction, and refuses the
+    /// payload once no chain could take a transaction that large.
+    fn count_package_bytes(&mut self, len: usize) -> Result<(), Error> {
+        self.package_bytes = self
+            .package_bytes
+            .checked_add(len as u64)
+            .filter(|&total| total <= rules::MAX_TX_LEN)
+            .ok_or(Error::ReviewTooLarge)?;
+        Ok(())
+    }
+
     /// Refuses a file name that differs from an earlier one by case alone, as
     /// gno does. Names sort bytewise, so the one holding uppercase letters
     /// comes first: those are remembered by digest, and the others compared.
@@ -743,6 +759,7 @@ impl<H: Hashes> Parser<H> {
     /// fingerprint, and keeps what the review shows about it, charged before
     /// it is stored.
     fn end_file_name(&mut self, name: &[u8]) -> Result<(), Error> {
+        self.count_package_bytes(name.len())?;
         let signer = self.signer;
         let pkg = self.package.as_mut().ok_or(Error::Syntax)?;
         let prev = &pkg.prev_name[..pkg.prev_name_len];
@@ -931,6 +948,10 @@ impl<H: Hashes> Parser<H> {
             // node then decodes fails Tx.ValidateBasic.
             if self.fee.is_empty() {
                 return Err(Error::InvalidCoins);
+            }
+            // The ante handler charges gas for every byte of a transaction.
+            if self.gas == "0" {
+                return Err(Error::InvalidNumber);
             }
             let info = info.ok_or(Error::Syntax)?;
             self.messages += 1;
@@ -1222,6 +1243,7 @@ impl<H: Hashes> Sink for Parser<H> {
     fn string_bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
         match self.leaf {
             Some(Leaf::FileBody) => {
+                self.count_package_bytes(bytes.len())?;
                 let pkg = self.package.as_mut().ok_or(Error::Syntax)?;
                 let len = bytes.len() as u64;
                 pkg.bytes = pkg.bytes.checked_add(len).ok_or(Error::ReviewTooLarge)?;

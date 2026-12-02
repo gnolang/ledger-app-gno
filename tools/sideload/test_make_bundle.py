@@ -45,14 +45,16 @@ def apdu(*data: int) -> str:
 
 
 def install_script(marker: int = 1, app_name: str = "Gno.land") -> str:
-    """A minimal complete install script: delete, create, one segment whose load holds `marker`, commit."""
+    """A minimal install script: delete, create, one segment of three loads, the first holding `marker`, commit."""
     commands = [
         apdu(0x0C, len(app_name), *app_name.encode()),
         apdu(0x0B, 0, 0),
         apdu(0x05, 0, 0, 0, 0),
-        apdu(0x06, 0, 0, marker),
+        apdu(0x06, 0, 0, marker, 0x11),
+        apdu(0x06, 0, 2, 0x22, 0x33),
+        apdu(0x06, 0, 4, 0x44, 0x55),
         apdu(0x07),
-        apdu(0x08, 0, 0),
+        apdu(0x08, 0, 0, 0, 0, 0, 6, 0xAB, 0xCD),
         apdu(0x09),
     ]
     return "\n".join(commands) + "\n"
@@ -320,6 +322,45 @@ class MakeBundleTest(unittest.TestCase):
                 self.assertEqual((self.out_dir / "stax.apdu").exists(), start == "bundle")
                 self.assertEqual([p.name for p in self.out_dir.parent.iterdir()], ["bundle"])
 
+    def test_destination_turned_into_a_symlink_during_the_build_is_put_back(self) -> None:
+        real_mkdtemp = tempfile.mkdtemp
+        for link_target in ("elsewhere", None):
+            with self.subTest(relative=link_target is not None):
+                self.setUp()
+                add_build(self.target_dir, "stax", "stax", "0x33200004")
+                elsewhere = self.out_dir.parent / "elsewhere"
+                elsewhere.mkdir(parents=True)
+                link_target = link_target or str(elsewhere)
+
+                def mkdtemp_after_a_change(link_target: str = link_target, **kwargs: str) -> str:
+                    os.symlink(link_target, self.out_dir, target_is_directory=True)
+                    return real_mkdtemp(**kwargs)
+
+                with mock.patch.object(make_bundle.tempfile, "mkdtemp", mkdtemp_after_a_change):
+                    self.assert_refused(LOCAL, "its content changed")
+                self.assertTrue(self.out_dir.is_symlink())
+                self.assertEqual(os.readlink(self.out_dir), link_target)
+                self.assertEqual(list(elsewhere.iterdir()), [])
+                self.assertEqual(sorted(p.name for p in self.out_dir.parent.iterdir()), ["bundle", "elsewhere"])
+
+    def test_file_added_to_the_retired_bundle_is_kept(self) -> None:
+        nanos2 = add_build(self.target_dir, "nanosplus", "nanos2", "0x33100004")
+        self.bundle(LOCAL)
+        (nanos2 / f"{ELF_NAME}.apdu").write_text(install_script(2))
+        real_rename = Path.rename
+
+        def rename(path: Path, target: Path) -> Path:
+            if path.name == "new":
+                (path.parent / "old" / "notes.txt").write_text("keep me")
+            return real_rename(path, target)
+
+        with mock.patch.object(Path, "rename", rename), contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.bundle(LOCAL)
+        self.assertEqual((self.out_dir / "nanos2.apdu").read_text(), install_script(2))
+        (work_dir,) = (p for p in self.out_dir.parent.iterdir() if p != self.out_dir)
+        self.assertEqual(snapshot(work_dir), {"old/notes.txt": b"keep me"})
+        self.assertIn(str(work_dir / "old"), stderr.getvalue())
+
     def test_script_of_another_app_is_refused(self) -> None:
         add_build(self.target_dir, "stax", "stax", "0x33200004", script=install_script(app_name="Bitcoin"))
         self.assert_refused(LOCAL, "does not delete the app named 'Gno.land'")
@@ -366,8 +407,17 @@ class MakeBundleTest(unittest.TestCase):
             "shorter than a header and an opcode": "\n".join([*lines[:-1], "e000000000", lines[-1]]) + "\n",
             "does not start by deleting": "\n".join(lines[1:]) + "\n",
             "does not load whole segments": "\n".join([*lines[:2], lines[-1]]) + "\n",
-            "does not load whole segments between": "\n".join([*lines[:3], *lines[4:]]) + "\n",
-            "does not load whole segments between the": "\n".join([*lines[:5], lines[-1]]) + "\n",
+            "does not load whole segments between": "\n".join([*lines[:3], *lines[6:]]) + "\n",
+            "does not load whole segments between the": "\n".join([*lines[:6], lines[-1]]) + "\n",
+            "command 5 does not load bytes right after": "\n".join([*lines[:4], *lines[5:]]) + "\n",
+            "command 6 does not load bytes right after": "\n".join([*lines[:5], apdu(0x06, 0, 4), *lines[6:]]) + "\n",
+            "command 8 does not check the 6 bytes": "\n".join([*lines[:7], apdu(0x08, 0, 0, 0, 0, 0, 5, 0xAB, 0xCD), lines[8]])
+            + "\n",
+            "command 8 does not check the 6 bytes loaded": "\n".join(
+                [*lines[:7], apdu(0x08, 0, 2, 0, 0, 0, 6, 0xAB, 0xCD), lines[8]]
+            )
+            + "\n",
+            "command 8 does not check the 6 bytes loaded in": "\n".join([*lines[:7], apdu(0x08, 0, 0, 0, 6), lines[8]]) + "\n",
             "does not load whole segments between the creation": "\n".join([*lines, *lines[2:]]) + "\n",
             "does not start": "",
         }

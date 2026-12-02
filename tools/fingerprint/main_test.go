@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -356,5 +359,82 @@ func TestArguments(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.json")
 	if err := run([]string{missing}, strings.NewReader(""), io.Discard); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a missing file: got %v", err)
+	}
+}
+
+// oneFile is a sign doc deploying one file, its name and body as JSON string contents.
+func oneFile(name, body string) string {
+	return `{"msgs":[` + packageMessage("/vm.m_addpkg",
+		`"files":[{"body":"`+body+`","name":"`+name+`"}],"name":"p","path":"gno.land/r/demo/p"`) + `]}`
+}
+
+// The fingerprint covers the decoded UTF-8 of names and bodies, as the device
+// hashes them, whether the JSON spells a character raw or as an escape.
+func TestDecodedTextIsHashed(t *testing.T) {
+	want := func(name, body string) string {
+		bodyHash := sha256.Sum256([]byte(body))
+		record := binary.BigEndian.AppendUint32(nil, uint32(len(name)))
+		record = append(append(record, name...), bodyHash[:]...)
+		whole := sha256.Sum256(record)
+		return hex.EncodeToString(whole[:])
+	}
+	const replacement, face = "\xef\xbf\xbd", "\xf0\x9f\x98\x80"
+	for _, c := range []struct{ jsonName, jsonBody, name, body string }{
+		{"a.gno", "x" + replacement + "y", "a.gno", "x" + replacement + "y"},
+		{"a.gno", `x\ufffdy`, "a.gno", "x" + replacement + "y"},
+		{"a.gno", `x\uFFFDy`, "a.gno", "x" + replacement + "y"},
+		{"a.gno", "x" + face + "y", "a.gno", "x" + face + "y"},
+		{"a.gno", `x\ud83d\ude00y`, "a.gno", "x" + face + "y"},
+		{"a.gno", `\uD83D\uDE00\ud83d\ude00`, "a.gno", face + face},
+		{"a.gno", `\\ud800 \\\\\ud83d\ude00 \u005cud800`, "a.gno", `\ud800 \\` + face + ` \ud800`},
+		{replacement + ".gno", "x", replacement + ".gno", "x"},
+		{`\ufffd.gno`, "x", replacement + ".gno", "x"},
+		{`\ud83d\ude00.gno`, "x", face + ".gno", "x"},
+	} {
+		doc := oneFile(c.jsonName, c.jsonBody)
+		results, err := fingerprints([]byte(doc))
+		if err != nil {
+			t.Errorf("%s: %v", doc, err)
+			continue
+		}
+		if got, want := results[0].Fingerprint, want(c.name, c.body); got != want || results[0].Bytes != len(c.body) {
+			t.Errorf("%s: got %s over %d bytes, want %s over %d", doc, got, results[0].Bytes, want, len(c.body))
+		}
+	}
+}
+
+func TestDamagedTextIsRefused(t *testing.T) {
+	const files = `"files":[{"body":"x","name":"a.gno"}]`
+	pkg := func(name, path string) string {
+		return `{"msgs":[` + packageMessage("/vm.m_addpkg", files+`,"name":"`+name+`","path":"`+path+`"`) + `]}`
+	}
+	const invalid = "the input is not valid UTF-8"
+	for doc, want := range map[string]string{
+		oneFile("a.gno", "x\xffy"):        invalid,
+		oneFile("a.gno", "x\xc3"):         invalid,
+		oneFile("a.gno", "\xed\xa0\x80"):  invalid,
+		oneFile("a\xff.gno", "x"):         invalid,
+		pkg("p\xff", "gno.land/r/demo/p"): invalid,
+		pkg("p", "gno.land/r/demo/\xff"):  invalid,
+
+		oneFile("a.gno", `x\ud800`):            `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile("a.gno", `x\ud800y`):           `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile("a.gno", `\uD83D\u0041`):       `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile("a.gno", `\ud83d\n\ude00`):     `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile("a.gno", `\ud83d\\ude00`):      `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile("a.gno", `\ude00`):             `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile("a.gno", `\uDFFFx`):            `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile("a.gno", `\ude00\ud83d`):       `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile("a.gno", `\ud83d\ud83d\ude00`): `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile("a.gno", `\ud83d\ude00\ude00`): `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile("a.gno", `\\\\\ud800`):         `file 1: "body" holds an unpaired surrogate escape`,
+		oneFile(`a\ud800.gno`, "x"):            `file 1: "name" holds an unpaired surrogate escape`,
+		pkg(`p\udc00`, "gno.land/r/demo/p"):    `a malformed package: "name" holds an unpaired surrogate escape`,
+		pkg("p", `gno.land/r/demo/\ud800`):     `a malformed package: "path" holds an unpaired surrogate escape`,
+	} {
+		results, err := fingerprints([]byte(doc))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %+v, %v, want an error with %q", doc, results, err, want)
+		}
 	}
 }

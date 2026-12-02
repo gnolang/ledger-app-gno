@@ -26,8 +26,8 @@ Ledger Live.
 4. Run the installer, replacing `FILE` with the downloaded file's name, and follow its instructions. It
    asks you to confirm before it opens the device, unless it is run with `--yes`. Installing replaces the
    app: the installer first deletes the "Gno.land" app already on the device, then loads the new one. If
-   the device is unplugged or the installation fails in between, the old app is gone: reconnect the
-   device and run an installer you know works. The app holds no keys, so your accounts are not affected.
+   the device is unplugged, or refuses part of the installation, after the deletion, the old app is gone
+   and no new one is installed: reconnect the device and run an installer you know works. The app holds no keys, so your accounts are not affected.
    - **Windows**: double-click it. If SmartScreen warns you, click *More info* → *Run anyway*.
    - **macOS**: in Terminal, run `chmod +x ~/Downloads/FILE; xattr -d com.apple.quarantine ~/Downloads/FILE; ~/Downloads/FILE`.
      The second command reports an error if the file was not quarantined, which is harmless.
@@ -75,10 +75,10 @@ gh attestation verify "$installer" --repo gnolang/ledger-app-gno
 
 | File | Role |
 | :--- | :--- |
-| `make_bundle.py` | Packages `cargo ledger build` outputs (`<device>/release/<elf>` + `.apdu` + `.sha256`) into a bundle: one `<device>.apdu` per device and a `manifest.json` (target ID, API level, app hash, checksum). It accepts only the four sideloadable targets, each under its own target ID, only complete install scripts of that app and app hashes of 64 lowercase hexadecimal characters, and replaces the output directory only once the whole bundle is built. |
-| `ledger_installer.py` | Reads the device's target ID, picks the bundle entry with that ID, checks its script's checksum and that the script is a complete install of the manifest's app, prints the app identifier and replays the script through the ledgerblue secure channel, like `cargo ledger build --load`. The script deletes the installed app by name before it loads the new one. `--uninstall` is a separate path: it needs the same bundle entry for the connected device, then deletes the app by name, without reading the script or printing the identifier. `--yes` skips the prompts on the computer, not those on the device. `--list` prints the app's name and version, whether the bundle is a release or a development build, the ref and commit it was built from and, for each device, its name, API level, SDK version and app hash, without opening a device or checking the scripts. |
-| `apdu_script.py` | The check both tools apply to an install script: every line is the hex of one APDU whose length byte matches its data; the first command deletes the app of the expected name and the second creates the new one; then come one or more segments, each a select, one or more loads (which carry the program), a flush and a CRC check; the last command is the commit. |
-| `test_make_bundle.py`, `test_ledger_installer.py` | Tests of the bundler and of what the installer checks before it sends anything: `python3 -m unittest discover -s tools/sideload -p "test_*.py"`. They need no device and no dependency. |
+| `make_bundle.py` | Packages `cargo ledger build` outputs (`<device>/release/<elf>` + `.apdu` + `.sha256`) into a bundle: one `<device>.apdu` per device and a `manifest.json` (target ID, API level, app hash, checksum). It accepts only the four sideloadable targets, each under its own target ID, only install scripts that pass the checks of `apdu_script.py` for that app's name and app hashes of 64 lowercase hexadecimal characters, and replaces the output directory only once the whole bundle is built. |
+| `ledger_installer.py` | Reads the device's target ID, picks the bundle entry with that ID, checks its script against the manifest's checksum and with `apdu_script.py` for the manifest's app name, prints the app identifier, then opens the secure channel and replays the script through the ledgerblue secure channel, like `cargo ledger build --load`. The script deletes the installed app by name before it loads the new one. `--uninstall` is a separate path: it needs the same bundle entry for the connected device, then deletes the app by name, without reading the script or printing the identifier. `--yes` skips the prompts on the computer, not those on the device. `--list` prints the app's name and version, whether the bundle is a release or a development build, the ref and commit it was built from and, for each device, its name, API level, SDK version and app hash, without opening a device or checking the scripts. |
+| `apdu_script.py` | The check both tools apply to an install script: every line is the hex of one APDU whose length byte matches its data; the first command deletes the app of the expected name and the second creates the new one; then come one or more segments, each a select, one or more loads (which carry the program), a flush and a CRC check; in a segment the loads are not empty and follow one another from offset 0, and the CRC check names offset 0 and the total length loaded; the last command is the commit. The bytes loaded and the CRC itself are not checked. |
+| `test_make_bundle.py`, `test_ledger_installer.py` | Tests of the bundler and of what the installer checks before it opens the secure channel: `python3 -m unittest discover -s tools/sideload -p "test_*.py"`. They need no device and no dependency. |
 | `requirements.txt` | Pinned `ledgerblue` (runtime) and `pyinstaller` (build). |
 
 [`sideload_installer.yml`](../../.github/workflows/sideload_installer.yml) builds the bundle and the four
@@ -106,22 +106,35 @@ these runs by hand, one at a time.
 ### Running it locally
 
 Build the app first for each device to include, among `nanosplus`, `stax`, `flex` and `apex_p`
-(`cargo ledger build nanosplus`, see the main README; a Nano X build is skipped, whatever its version). The bundler looks under
-`target` for each `<device>/release/<elf>` with its `.apdu` and `.sha256` beside it, and bundles the devices
-it finds, which must all report the same app name and version. It refuses a build whose target name and
-target ID are not those of one of the four devices. `--source-ref` and `--commit` only record where the
+(`cargo ledger build nanosplus`, see the main README; a Nano X build is skipped, whatever its version).
+The scripts need Python 3.10 or later; CI runs them with 3.12. The bundler looks under `target` for each
+`<device>/release/<file>` where the file has no extension and is an ELF with the sections
+`ledger.target`, `ledger.target_id`, `ledger.app_name`, `ledger.app_version`, `ledger.api_level` and
+`ledger.sdk_version`. Any other file is skipped without a message, `app-gno.elf` for instance. Each ELF
+found needs its `.apdu` and `.sha256` beside it. The devices found must all report the same app name and
+version. A build whose target name and target ID are not those of one of the four devices is refused, as
+are two builds for one target. `--source-ref` and `--commit` only record where the
 build comes from. `--official` records that the bundle is a release and also requires all four devices.
 A partial bundle installs and uninstalls only on the devices it holds.
 
-The bundler refuses an `.apdu` script that is not a complete install of the app the ELF names, and the
-installer checks the same against the manifest's app name before it opens the secure channel, so a
-truncated script or another app's is never sent to a device. The bundler also refuses a `.sha256` that
-is not 64 lowercase hexadecimal characters, since that is the identifier the user compares with the
+The bundler checks each `.apdu` script: every line is one APDU of the length it declares, the first
+deletes the app the ELF names, the second creates the new one, whole load segments follow in order, each with loads that leave no gap
+and the length its CRC command declares, and the last is the commit. The installer first asks the device for its identity, in one exchange. It then
+checks the script for that device against the manifest's checksum and makes the same checks with the
+manifest's app name, before it opens the secure channel or sends any loader command. A truncated
+script, or another app's, is therefore not sent. The bytes loaded and the CRC are not checked, and
+neither the script nor the `.sha256` is compared with the ELF: both are trusted to come from the
+same `cargo ledger build` as the ELF beside them. If the device refuses a damaged script after the
+deletion, the app is gone until a good installer is run. The bundler also refuses a `.sha256` that is
+not 64 lowercase hexadecimal characters, since that is the identifier the user compares with the
 device. The output directory is replaced as a whole, and only when the bundle is complete. It must be
 absent, empty, or a bundle that holds nothing but its manifest and the scripts the manifest names;
 anything else, a symbolic link included, is refused, also when it becomes so while the bundle is built.
-If the replacement is interrupted and the previous bundle cannot be put back, the
-bundler prints the path of the hidden directory beside the output that still holds it.
+The previous bundle is moved to a hidden directory beside the output, `.<output name>.<random>/old`,
+while the new one is moved in. The bundler then removes from it the files it wrote and, if anything else
+is left there, keeps the directory and prints its path. If the replacement fails and the previous bundle
+cannot be put back, the bundler prints that path too. If the bundler is stopped abruptly (killed, power
+loss) between the two moves, the output path is absent: move `.<output name>.<random>/old` back to it.
 
 Then, on a machine that can reach the device over USB:
 

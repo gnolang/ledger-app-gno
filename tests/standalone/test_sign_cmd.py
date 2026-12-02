@@ -18,6 +18,7 @@ from application_client.utils import (
     reference_signature,
     sign_bytes,
 )
+from ecdsa.keys import BadSignatureError
 from ragger.error import ExceptionRAPDU
 
 VECTORS = load_vectors()
@@ -317,6 +318,8 @@ def test_sign_at_message_and_field_limits(backend, scenario_navigator):
 
 FEE = b'"fee":{"amount":[{"amount":"1000","denom":"ugnot"}],"gas":"100000"}'
 HELLO = b'"name":"hello","path":"gno.land/r/demo/hello"'
+# One byte over the 256 gno allows a package path.
+LONG_PATH = b"gno.land/r/" + b"a" * 246
 SESSION_KEY = json.loads(sign_bytes(VECTORS, "create_session"))["msgs"][0]["session_key"]["value"].encode()
 OWN_KEY = base64.b64encode(PUBKEY)
 
@@ -327,6 +330,8 @@ OWN_KEY = base64.b64encode(PUBKEY)
         # gno's Tx.ValidateBasic: gas above 2^60 - 1, and no fee.
         ("send", b'"gas":"100000"', b'"gas":"1152921504606846976"'),
         ("send", FEE, b'"fee":{"amount":[],"gas":"100000"}'),
+        # The ante handler charges gas for the transaction's own bytes.
+        ("send", b'"gas":"100000"', b'"gas":"0"'),
         # No chain has an ID over 50 bytes.
         ("send", b'"chain_id":"test-chain"', b'"chain_id":"' + b"c" * 51 + b'"'),
         # A denomination over 274 bytes, as a fee and as an amount.
@@ -337,6 +342,11 @@ OWN_KEY = base64.b64encode(PUBKEY)
         ("call", b'"pkg_path":"gno.land/r/demo/boards"', b'"pkg_path":""'),
         ("call", b'"func":"CreateThread"', b'"func":"Create Thread"'),
         ("call", b'"func":"CreateThread"', b'"func":""'),
+        ("call", b'"func":"CreateThread"', b'"func":"createThread"'),
+        # A path longer than any package's.
+        ("call", b'"pkg_path":"gno.land/r/demo/boards"', b'"pkg_path":"' + LONG_PATH + b'"'),
+        ("enable_pkg", b'"pkg_path":"gno.land/r/demo/hello"', b'"pkg_path":"' + LONG_PATH + b'"'),
+        ("reject_pkg", b'"pkg_path":"gno.land/r/demo/hello"', b'"pkg_path":"' + LONG_PATH + b'"'),
         # Approving or rejecting nothing.
         ("enable_pkg", b'"pkg_path":"gno.land/r/demo/hello"', b'"pkg_path":""'),
         ("reject_pkg", b'"pkg_path":"gno.land/r/demo/hello"', b'"pkg_path":""'),
@@ -357,8 +367,8 @@ OWN_KEY = base64.b64encode(PUBKEY)
         ("addpkg_highlights", b'"path":"gno.land/r/demo/tipjar"', b'"path":"gno.land/p/demo/tipjar"'),
         # A file name gno refuses, names differing by case, a file type gno
         # does not store, a package with nothing to execute.
-        ("addpkg", b'"name":"hello.gno"', b'"name":"Hello.gno"'),
-        ("addpkg", b'"name":"gnomod.toml"},', b'"name":"gnomod.toml"},{"body":"","name":"hellO.gno"},'),
+        ("addpkg", b'"files":[', b'"files":[{"body":"","name":"Hello.gno"},'),
+        ("addpkg", b'"files":[', b'"files":[{"body":"package hello\\n","name":"HELLO.gno"},'),
         ("addpkg", b'"name":"hello.gno"}', b'"name":"hello.gno"},{"body":"","name":"notes.txt"}'),
         ("addpkg", b'"name":"hello.gno"', b'"name":"hello.md"'),
         ("addpkg", b'"name":"hello.gno"', b'"name":"hello_test.gno"'),
@@ -539,6 +549,31 @@ def assert_session_closed(backend, rest: bytes) -> None:
     with pytest.raises(ExceptionRAPDU) as e:
         backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=rest)
     assert e.value.status == Errors.SW_TX_NO_SESSION
+
+
+def test_sign_refused_path_chunk_closes_session(backend):
+    """A path chunk replaces the session even when the path is refused."""
+    rest = open_session_with_prefix(backend)
+    with pytest.raises(ExceptionRAPDU) as e:
+        GnoCommandSender(backend).sign_tx_start("m/44'/1'/0'/0/0")
+    assert e.value.status == Errors.SW_INVALID_PATH
+    assert_session_closed(backend, rest)
+
+
+def test_sign_with_another_account(backend, scenario_navigator):
+    """The key at the path given signs, not the default one: the signature
+    verifies under the public key gno derives for that path."""
+    account = VECTORS["accounts"][0]
+    assert account["path"] != VECTORS["path"]
+    payload = sign_bytes(VECTORS, "send").replace(VECTORS["address"].encode(), account["address"].encode())
+    assert account["address"].encode() in payload
+    client = GnoCommandSender(backend)
+    with client.sign_tx("m/" + account["path"], payload):
+        scenario_navigator.review_approve(do_comparison=False)
+    signature = unpack_sign_tx_response(client.get_async_response().data)
+    assert check_signature_validity(bytes.fromhex(account["pubkey"]), signature, payload)
+    with pytest.raises(BadSignatureError):
+        check_signature_validity(PUBKEY, signature, payload)
 
 
 def test_sign_malformed_header_closes_session(backend):

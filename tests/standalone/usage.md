@@ -48,8 +48,9 @@ docker run --rm "${mounts[@]}" ghcr.io/ledgerhq/ledger-app-builder/ledger-app-de
 
 The suite is written for Speculos. It compares screens, drives buttons and touches through the
 emulator, and expects the keys of the Speculos seed, which the vectors are signed with. On a real
-device, with another seed, the tests that compare a key, an address, a signature or a screen
-fail, and the reviews wait for a person.
+device, with another seed, every test that signs or sends a vector fails, most of them on the
+vector's signer, as do those that compare a key, an address or a screen, and the reviews wait
+for a person.
 
 The `packages_enabled` fixture toggles the Packages setting before a test and again after it. It
 expects the setting off and the home screen showing when the test starts, as on a fresh Speculos,
@@ -73,7 +74,8 @@ Standard useful pytest options
 Ragger's options. `pytest tests/standalone --help` lists them all, as the installed version
 defines them:
 ```
-    --device <device>   the device to run on: nanox, nanosp, stax, flex or apex_p. Mandatory
+    --device <device>   the device to run on: nanox, nanosp, stax, flex or apex_p. Mandatory.
+                        On Speculos, all, all_nano and all_eink run several in turn
     --backend <backend> speculos (the default), ledgercomm or ledgerwallet
     --golden_run        on Speculos, save each compared screen as the reference instead of comparing
 ```

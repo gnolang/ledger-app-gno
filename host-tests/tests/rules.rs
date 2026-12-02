@@ -133,43 +133,13 @@ fn file_names_follow_gno() {
 }
 
 #[test]
-fn package_names_and_paths_follow_gno() {
+fn package_names_follow_gno() {
     let longest = "a".repeat(rules::MAX_NAME_LEN);
     let too_long = "a".repeat(rules::MAX_NAME_LEN + 1);
     each(
         rules::check_package_name,
         &["ab", "hello", "a_1", "a_", &longest],
         &["", "a", "1a", "_a", "Hello", "a-b", "a.b", &too_long],
-    );
-    let longest_path = format!("gno.land/r/{}", "a".repeat(rules::MAX_NAME_LEN - 11));
-    let too_long_path = format!("gno.land/r/{}", "a".repeat(rules::MAX_NAME_LEN - 10));
-    each(
-        rules::check_package_path,
-        &[
-            "gno.land/r/demo/hello",
-            "gno.land/p/nt/ufmt",
-            "a.b.co/x",
-            "a-b.land/x_y-z",
-            "math",
-            "math/rand",
-            "ab",
-            &longest_path,
-        ],
-        &[
-            "",
-            "gno.land",
-            "gno.land/",
-            "gno.land/r//x",
-            "Gno.land/r/x",
-            "gno.l/r/x",
-            "gno.land/r/x#y",
-            "gno.land/r/X",
-            "a",
-            "math/r",
-            "math//rand",
-            "1math",
-            &too_long_path,
-        ],
     );
 }
 
@@ -205,9 +175,13 @@ fn a_call_targets_a_realm_and_a_function() {
         ],
     );
     each(
-        rules::check_identifier,
-        &["Render", "_x", "CreateThread2", "Ünï", "x"],
-        &["", "1x", "a-b", "a b", "a.b", "f()", "func", "type", "go"],
+        rules::check_function_name,
+        &["Render", "CreateThread2", "X", "X_1", "Ünï", "ünï"],
+        &[
+            "", "1x", "A-b", "A b", "A.b", "F()", "func", "type", "go",
+            // Not exported, so no call from outside the realm reaches it.
+            "render", "x", "_x", "_X",
+        ],
     );
 
     let v = vectors();
@@ -240,6 +214,129 @@ fn approvals_name_a_package() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn no_message_names_a_path_longer_than_a_package_may_have() {
+    let v = vectors();
+    let longest = format!("gno.land/r/{}", "a".repeat(rules::MAX_NAME_LEN - 11));
+    let too_long = format!("gno.land/r/{}", "a".repeat(rules::MAX_NAME_LEN - 10));
+    assert_eq!(longest.len(), 256);
+    for (name, path) in [
+        ("call", r#""pkg_path":"gno.land/r/demo/boards""#),
+        ("enable_pkg", r#""pkg_path":"gno.land/r/demo/hello""#),
+        ("reject_pkg", r#""pkg_path":"gno.land/r/demo/hello""#),
+    ] {
+        let r = changed(&v, name, path, &format!(r#""pkg_path":"{longest}""#)).unwrap();
+        let label = if name == "call" { "Realm" } else { "Package" };
+        assert_eq!(value(&r, label), longest, "{name}");
+        assert_eq!(
+            changed(&v, name, path, &format!(r#""pkg_path":"{too_long}""#)).err(),
+            Some(Error::InvalidValue),
+            "{name}"
+        );
+    }
+    // A deployment's own path has the same limit, under the name it ends in.
+    let hello = r#""name":"hello","path":"gno.land/r/demo/hello""#;
+    let name = "a".repeat(rules::MAX_NAME_LEN - 11);
+    assert!(changed(
+        &v,
+        "addpkg",
+        hello,
+        &format!(r#""name":"{name}","path":"{longest}""#)
+    )
+    .is_ok());
+    let name = "a".repeat(rules::MAX_NAME_LEN - 10);
+    assert_eq!(
+        changed(
+            &v,
+            "addpkg",
+            hello,
+            &format!(r#""name":"{name}","path":"{too_long}""#)
+        )
+        .err(),
+        Some(Error::InvalidValue)
+    );
+}
+
+#[test]
+fn a_call_names_an_exported_function() {
+    let v = vectors();
+    let func = r#""func":"CreateThread""#;
+    for to in [r#""func":"createThread""#, r#""func":"_CreateThread""#] {
+        assert_eq!(
+            changed(&v, "call", func, to).err(),
+            Some(Error::InvalidValue),
+            "{to}"
+        );
+    }
+    assert!(changed(&v, "call", func, r#""func":"C""#).is_ok());
+}
+
+#[test]
+fn a_package_fits_the_largest_transaction_a_chain_takes() {
+    let v = vectors();
+    assert_eq!(rules::MAX_TX_LEN, 8 * 1024 * 1024 - 128 * 1024);
+    let limit = rules::MAX_TX_LEN as usize;
+    // The names and bodies of the files count, decoded.
+    let module = MODULE.len() + 8;
+    let name = "a.gno";
+    let fits = limit - module - name.len();
+    assert!(with_sized_files(&v, "addpkg", &[(name, fits), (MODULE, 8)]).is_ok());
+    assert_eq!(
+        with_sized_files(&v, "addpkg", &[(name, fits + 1), (MODULE, 8)]).err(),
+        Some(Error::ReviewTooLarge)
+    );
+    assert!(with_sized_files(&v, "run", &[(name, limit - name.len())]).is_ok());
+    assert_eq!(
+        with_sized_files(&v, "run", &[(name, limit - name.len() + 1)]).err(),
+        Some(Error::ReviewTooLarge)
+    );
+    // The limit is the transaction's: two scripts that each fit do not
+    // fit together, and the second is refused.
+    let half = limit / 2 - name.len();
+    let script = |size: usize| {
+        let doc = case(&v, "run");
+        let start = doc.find("\"msgs\":[").unwrap() + "\"msgs\":[".len();
+        let end = doc.find("],\"sequence\"").unwrap();
+        let message = &doc[start..end];
+        let files = message.find("\"files\":[").unwrap() + "\"files\":[".len();
+        let files_end = message.find("],\"name\":\"").unwrap();
+        format!(
+            "{}{{\"body\":\"{}\",\"name\":\"{name}\"}}{}",
+            &message[..files],
+            "a".repeat(size),
+            &message[files_end..]
+        )
+    };
+    let two = |first: usize, second: usize| {
+        let doc = case(&v, "run");
+        let start = doc.find("\"msgs\":[").unwrap() + "\"msgs\":[".len();
+        let end = doc.find("],\"sequence\"").unwrap();
+        let doc = format!(
+            "{}{},{}{}",
+            &doc[..start],
+            script(first),
+            script(second),
+            &doc[end..]
+        );
+        parse(&v.address, &doc).map(|r| r.fields.len())
+    };
+    assert!(two(half, half).is_ok());
+    assert_eq!(two(half, half + 1).err(), Some(Error::ReviewTooLarge));
+    assert_eq!(two(half + 1, half).err(), Some(Error::ReviewTooLarge));
+    // It is refused at the byte that passes the limit, not when the file ends.
+    let doc = case(&v, "run");
+    let body = doc.find("\"body\":\"").unwrap() + "\"body\":\"".len();
+    let signer: [u8; encoding::ADDRESS_LEN] = v.address.as_bytes().try_into().unwrap();
+    let mut p = Parser::<HostHashes>::new(signer);
+    p.feed(&doc.as_bytes()[..body]).unwrap();
+    let chunk = [b'a'; 4096];
+    for _ in 0..limit / chunk.len() {
+        p.feed(&chunk).unwrap();
+    }
+    assert_eq!(limit % chunk.len(), 0);
+    assert_eq!(p.feed(b"a"), Err(Error::ReviewTooLarge));
 }
 
 #[test]
@@ -744,6 +841,13 @@ fn a_transaction_pays_a_fee() {
             "{name}"
         );
     }
+    // Nor does one without gas, which pays for its own bytes first.
+    let gas = r#""gas":"100000""#;
+    assert_eq!(
+        changed(&v, "send", gas, r#""gas":"0""#).err(),
+        Some(Error::InvalidNumber)
+    );
+    assert!(changed(&v, "send", gas, r#""gas":"1""#).is_ok());
     // It is refused when the first message opens, before any of it is read.
     let doc = case(&v, "send").replacen(fee, free, 1);
     let opened =

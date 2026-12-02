@@ -25,6 +25,8 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // maxInput bounds the document, which is held in memory whole.
@@ -106,7 +108,44 @@ func text(members map[string]json.RawMessage, key string) (string, error) {
 	if raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
 		return "", fmt.Errorf("%q is not a string", key)
 	}
+	if !pairedSurrogates(raw) {
+		return "", fmt.Errorf("%q holds an unpaired surrogate escape", key)
+	}
 	return s, nil
+}
+
+// escapedUnit returns the UTF-16 unit a \uXXXX escape at the start of s spells.
+func escapedUnit(s []byte) (rune, bool) {
+	if len(s) < 6 || s[0] != '\\' || s[1] != 'u' {
+		return 0, false
+	}
+	unit, err := strconv.ParseUint(string(s[2:6]), 16, 16)
+	return rune(unit), err == nil
+}
+
+// pairedSurrogates reports whether every surrogate escape of a JSON string is
+// half of a pair. The decoder turns any other into U+FFFD, which is other text.
+func pairedSurrogates(raw []byte) bool {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		unit, ok := escapedUnit(raw[i:])
+		if !ok {
+			i++
+			continue
+		}
+		i += 5
+		if !utf16.IsSurrogate(unit) {
+			continue
+		}
+		low, ok := escapedUnit(raw[i+1:])
+		if !ok || utf16.DecodeRune(unit, low) == utf8.RuneError {
+			return false
+		}
+		i += 6
+	}
+	return true
 }
 
 // onlyKeys refuses a member of an object that is not one of allowed.
@@ -206,6 +245,9 @@ func packageOf(raw json.RawMessage) (string, []file, error) {
 
 // fingerprints returns one result per /vm.m_addpkg or /vm.m_run message of doc.
 func fingerprints(doc []byte) ([]result, error) {
+	if !utf8.Valid(doc) {
+		return nil, errors.New("the input is not valid UTF-8")
+	}
 	list, err := messages(doc)
 	if err != nil {
 		return nil, err

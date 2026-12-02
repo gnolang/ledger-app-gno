@@ -90,8 +90,9 @@ regenerates the file. `(cd tools/fingerprint && go test ./...)` tests the finger
 `fuzz/` holds [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets for the sign-doc parser
 (checked against a Go-style JSON re-encoder and for chunking-independent results), the DER signature
 conversion and the package source scanner. They run in CI through ClusterFuzzLite. To run one
-locally (needs rustup, a nightly toolchain, `cargo install cargo-fuzz` and Python 3, which
-writes the seed corpus):
+locally (needs rustup, `cargo install cargo-fuzz`, Python 3, which writes the seed corpus, and
+a nightly toolchain installed under the name `nightly`, or named in `FUZZ_TOOLCHAIN`, as in
+`FUZZ_TOOLCHAIN=nightly-2026-09-15`):
 
 ```shell
 ./fuzz/run.sh fuzz_parser 300        # target, seconds; also fuzz_der, fuzz_source
@@ -112,7 +113,8 @@ docker run --rm -v "$(pwd -P):/app" ghcr.io/ledgerhq/ledger-app-builder/ledger-a
 ```
 
 `--device` is one of `nanosp`, `nanox`, `stax`, `flex`, `apex_p`: Ragger says `nanosp` where
-`cargo ledger` says `nanosplus`. `tests/standalone/usage.md` has the other options.
+`cargo ledger` says `nanosplus`. `tests/standalone/usage.md` has the other options, and the
+procedure for a git worktree, where this command fails because `.git` is not a directory.
 
 #### Emulator
 
@@ -148,9 +150,9 @@ this way. [`tools/get_target_id.py`](tools/get_target_id.py) prints an ELF's tar
 The script first deletes any installed "Gno.land" app, then loads the new one. If the device is
 unplugged in between, the old app is gone: reconnect and run the script again.
 
-The functional tests expect the Speculos seed: on a real device, with another seed, the tests
-that compare a key, an address, a signature or a screen fail. Those that only expect a refusal
-still pass.
+The functional tests expect the Speculos seed and the emulator's navigation. On a real device,
+with another seed, every test that signs or sends a vector fails, most of them on the vector's
+signer (`TX_WRONG_SIGNER`), as do those that compare a key, an address or a screen.
 
 #### For end users: standalone installer
 

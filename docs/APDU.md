@@ -77,7 +77,17 @@ The payload's length is not limited by the device's memory: the device hashes
 and parses it as it streams. A chunk may be empty, but an empty payload is not a document and is
 refused with `TX_PARSING_FAIL` at the last chunk. A chunk of more than 255
 bytes, which only an extended-length APDU can carry, returns
-`WRONG_APDU_LENGTH`.
+`WRONG_APDU_LENGTH` and closes the session when it reaches the app, which a
+chunk of up to 265 bytes does. A longer one does not fit the SDK's receive
+buffer and is refused there: the host treats it as a chunk whose arrival it
+cannot know, and starts again at step 1.
+
+What the device keeps is bounded, and so, through gno's own limits, is the
+payload: the file names and bodies of all the packages of a transaction,
+decoded, are at most 8,257,536 bytes together (8 MiB less 128 KiB, the largest
+transaction a gno chain can be set to take, envelope included), and every
+other value is short. A larger payload returns `TX_TOO_LARGE` at the byte
+that passes the limit.
 
 Response: `signature (64)`, which is `R (32) | S (32)` with S in the lower half
 of the group order, over `SHA-256(payload)`. This is the form tm2 verifies.
@@ -96,11 +106,13 @@ than `OK` depends on who answered:
   session goes on where it was. A frame the SDK refuses on its own, such as
   one shorter than four bytes or whose length byte disagrees with its data, is
   answered `WRONG_APDU_LENGTH` without reaching the app, or `0x6901` while
-  another command waits for its reply. A locked device answers every command
-  `0x5515`, BOLOS commands included. None of these closes the session.
+  another command waits for its reply (a malformed `B0 01` still gets
+  `WRONG_APDU_LENGTH` then). A locked device answers every command `0x5515`,
+  BOLOS commands included. None of these closes the session.
 - **A BOLOS command (CLA `0xB0`).** The SDK answers these before the app sees
   them. Asking for the app's name and version (`B0 01`) leaves a session as it
-  is. The quit command (`B0 A7`), sent between two chunks, exits the app, and
+  is, as does a BOLOS instruction the SDK does not know, answered `0x6E01`.
+  The quit command (`B0 A7`), sent between two chunks, exits the app, and
   the session with it: after the app is opened again the host starts at
   step 1.
 - **The host does not know whether a chunk arrived.** It starts again at
@@ -111,6 +123,11 @@ busy answer during "Show address". The answers the SDK gives on its own (busy
 during a review or a status page, a refused frame, a BOLOS reply) are sent
 without that check, so a host that receives no answer cannot conclude the app
 has stopped: it starts again at step 1.
+
+The app also exits if the device's own hashing or key derivation fails in a
+way the SDK reports as an internal error. The SDK then tries to answer
+`0xE000` before exiting. A host that receives it reopens the app and starts
+again at step 1.
 
 #### What is refused, and with which status
 
@@ -124,21 +141,24 @@ The payload is checked as it arrives, and each check runs when what it needs
 is complete. That is sometimes later than the bytes at fault, so the status is
 that of the first check to fail, not of the first invalid byte:
 
-- JSON syntax, key order and string escaping are checked byte by byte.
+- JSON syntax and string escaping are checked byte by byte. A key is checked
+  when it closes: that it is known, and in order.
 - A string value's length is checked as its bytes arrive: the chunk that
-  holds the 513th decoded byte of a memo is refused, wherever the memo ends.
-  Its content is checked when it closes.
+  holds the 513th decoded byte of a memo, or the 257th of a file name, is
+  refused, wherever the value ends. Its content is checked when it closes.
 - What depends on the kind of document waits for the first message's type: a
-  transaction's chain ID of at most 50 bytes and its fee, and those fixed
+  transaction's chain ID of at most 50 bytes, its fee and its gas limit, which
+  is not zero, and those fixed
   fields of a sign-data document that precede its message (account number,
   fee, gas and memo). Its sequence follows the message and is checked when it
   closes. A transaction with a 51-byte chain ID and a 600-byte memo therefore
   returns `TX_TOO_LARGE`, for the memo.
 - A file is checked when its name closes, after its body: the name, its order,
   what the file adds to the review, the length of its imports and, for a
-  module file, its size.
-- A package is checked when it closes for a file to execute and, in a
-  deployment, for its module file.
+  `gnomod.toml`, its size. A deployment's `gno.mod` is refused there too.
+- A package is checked when it closes: for a file to execute; in a
+  deployment, for its `gnomod.toml`; and in a script without one, for the
+  size of its `gno.mod`.
 - The document must be complete when the last chunk has been read. That
   chunk may be empty, after a chunk that ended the document.
 
@@ -146,8 +166,10 @@ The statuses:
 
 - A string value longer than 512 decoded bytes returns `TX_TOO_LARGE`,
   whatever the field. A file name is limited to 256 bytes instead. A file
-  body has no limit, except a module file's (`gnomod.toml` or `gno.mod`), of
-  4096 bytes, past which the status is `TX_PARSING_FAIL`.
+  body has no limit of its own, except the module file's, of 4096 bytes, past
+  which the status is `TX_PARSING_FAIL`: `gnomod.toml`, or `gno.mod` in a
+  script that has no `gnomod.toml`. Next to a `gnomod.toml`, a script's
+  `gno.mod` is not read by gno and may be of any size.
 - A signer field that is not the address at the path returns
   `TX_WRONG_SIGNER`.
 - Any other violation of the format or of gno's rules returns
@@ -155,14 +177,12 @@ The statuses:
   key longer than 32 bytes.
 - A review over 3072 bytes, 58 fields or 8 messages returns `TX_TOO_LARGE`, as
   do an import path over 128 bytes in executed source, a package with more
-  than 16 file names holding an uppercase letter, and a package past what the
-  device counts: 4,294,967,295 files, or 2^64 - 1 bytes of file bodies. These
-  are where the device's counters end, not sizes it has been run at; SHA-256
-  itself ends at 2^61 - 1 bytes of payload.
+  than 16 file names holding an uppercase letter, and packages whose file
+  names and bodies pass 8,257,536 decoded bytes in one transaction.
 
 So an overlong value is `TX_TOO_LARGE` even where a shorter invalid one would
-be `TX_PARSING_FAIL`: a 257-byte origin is `TX_PARSING_FAIL`, a 513-byte one
-`TX_TOO_LARGE`.
+be `TX_PARSING_FAIL`: an origin of 257 to 512 bytes is `TX_PARSING_FAIL`, when
+it closes, and one of 513 bytes `TX_TOO_LARGE`, at its 513th byte.
 
 #### Transactions
 
@@ -199,9 +219,9 @@ Only `chain_id` and the four fields of `value` vary. The chain ID is not empty.
 The device refuses any other account number, sequence, gas, fee or memo, a
 second message of either kind, and a `data`, `origin` or `purpose` outside the
 rules of `docs/GNO.instructions.md`, all with `TX_PARSING_FAIL`. `signer` must
-be the address at the path (`TX_WRONG_SIGNER`), and `data`, like any string
-value, is at most 512 bytes (`TX_TOO_LARGE`, also for an `origin` or a
-`purpose` of that length).
+be the address at the path (`TX_WRONG_SIGNER`). `data` is at most 512 bytes.
+The 513th byte of any of the three returns `TX_TOO_LARGE`; an `origin` over
+256 bytes or a `purpose` over 64, up to 512, returns `TX_PARSING_FAIL`.
 
 The review is of a message, not of a transaction. It shows, in order: the type
 ("Off-chain proof"), the origin, the purpose, the chain ID, the signing address
@@ -259,8 +279,10 @@ holds a message without an `@type`, holds an `m_addpkg` or `m_run` whose
 package is missing, malformed or without files, or holds no such message at
 all. It also fails if it cannot write its output. A package must have exactly
 the keys `files`, `name`, `path` and optionally `type`, and a file `body` and
-`name`; a repeated key is refused. A path that is empty or holds anything but
-printable ASCII is printed as a quoted string.
+`name`; a repeated key is refused, as is text that is not valid UTF-8 or holds
+an unpaired surrogate escape, which a JSON reader would otherwise replace. A
+path that is empty, or holds a double quote, a backslash or anything but
+printable ASCII, is printed as a quoted string.
 
 A matching fingerprint establishes the files' names, order and contents, and
 nothing else. The signer, the package's path, the coins sent, the fee and

@@ -13,6 +13,9 @@ use super::Error;
 
 /// `tm2/pkg/std/memfile.go`: `fileNameLimit`, `pkgNameLimit`, `PkgPathLimit`.
 pub const MAX_NAME_LEN: usize = 256;
+/// `tm2/pkg/bft/types/params.go`: `MaxBlockDataBytesLimit` less
+/// `MaxBlockOverheadBytes`, the most a chain can set as a transaction's size.
+pub const MAX_TX_LEN: u64 = (8 << 20) - (128 << 10);
 /// `tm2/pkg/std/coin.go`: `MaxDenomLength`.
 pub const MAX_DENOM_LEN: usize = 274;
 /// `tm2/pkg/std/tx.go`: `maxGasWanted`.
@@ -109,41 +112,6 @@ fn is_std_segment(s: &[u8], min_len: usize) -> bool {
         && s.iter().all(|&c| lower_or_digit(c) || c == b'_')
 }
 
-/// `rePkgPathURL`, `domain.tld/segment/...`, or `rePkgPathStd`, the
-/// dot-less form of the standard library.
-pub fn check_package_path(path: &[u8]) -> Result<(), Error> {
-    check(path.len() <= MAX_NAME_LEN && (is_url_path(path) || is_std_path(path)))
-}
-
-fn is_url_path(path: &[u8]) -> bool {
-    const MIN_TLD: usize = 2;
-    let mut segments = path.split(|&c| c == b'/');
-    let domain = segments.next().unwrap_or(&[]);
-    let mut labels = domain.rsplit(|&c| c == b'.');
-    let tld = labels.next().unwrap_or(&[]);
-    let mut subdomains = 0;
-    for label in labels {
-        if !all(label, |c| lower_or_digit(c) || c == b'-') {
-            return false;
-        }
-        subdomains += 1;
-    }
-    let mut count = 0;
-    for segment in segments {
-        if !all(segment, |c| lower_or_digit(c) || c == b'-' || c == b'_') {
-            return false;
-        }
-        count += 1;
-    }
-    subdomains >= 1 && tld.len() >= MIN_TLD && all(tld, |c| c.is_ascii_lowercase()) && count >= 1
-}
-
-fn is_std_path(path: &[u8]) -> bool {
-    let mut segments = path.rsplit(|&c| c == b'/');
-    let last = segments.next().unwrap_or(&[]);
-    is_std_segment(last, 2) && segments.all(|s| is_std_segment(s, 1))
-}
-
 /// `Re_name` of `gnovm/pkg/gnolang/mempackage.go`: a letter, then
 /// alphanumerics with single `_` or `-` only between them.
 fn is_gno_name(s: &[u8]) -> bool {
@@ -206,6 +174,7 @@ fn user_path(path: &[u8]) -> Option<(u8, usize)> {
 /// path is `domain.tld/r/name[/name...]`, and its part after the first name
 /// does not end in `_test`.
 pub fn check_realm_path(path: &[u8]) -> Result<(), Error> {
+    check(path.len() <= MAX_NAME_LEN)?;
     let (letter, names) = user_path(path).ok_or(Error::InvalidValue)?;
     check(letter == b'r')?;
     // The part after the first name, which gno calls the repo.
@@ -225,7 +194,7 @@ pub fn check_realm_path(path: &[u8]) -> Result<(), Error> {
 /// `_filetest`, nor in the element `filetests`, which `MemPackageType.Validate`
 /// reserves. Returns whether it is a realm's.
 pub fn check_deploy_path(path: &[u8]) -> Result<bool, Error> {
-    check_package_path(path)?;
+    check(path.len() <= MAX_NAME_LEN)?;
     let (letter, _) = user_path(path).ok_or(Error::InvalidValue)?;
     check(letter == b'r' || letter == b'p')?;
     check(!path.ends_with(b"_test") && !path.ends_with(b"_filetest"))?;
@@ -255,11 +224,13 @@ pub fn check_name_matches_path(name: &[u8], path: &[u8]) -> Result<(), Error> {
     check(!is_version_suffix(before) && name == before)
 }
 
-/// Go's `token.IsIdentifier` for the function of an `m_call`: not a keyword,
-/// not starting with a digit, and letters, digits and `_` only. ASCII is
-/// checked exactly. Other characters pass unclassified, since telling Unicode
-/// letters apart needs tables the device does not carry.
-pub fn check_identifier(name: &[u8]) -> Result<(), Error> {
+/// The function of an `m_call`: Go's `token.IsIdentifier`, so not a keyword,
+/// not starting with a digit, and letters, digits and `_` only; and exported,
+/// so starting with an uppercase letter, as the VM requires of a name called
+/// from outside its package. ASCII is checked exactly. Other characters pass
+/// unclassified, since telling Unicode letters apart needs tables the device
+/// does not carry.
+pub fn check_function_name(name: &[u8]) -> Result<(), Error> {
     const KEYWORDS: [&[u8]; 25] = [
         b"break",
         b"case",
@@ -289,7 +260,7 @@ pub fn check_identifier(name: &[u8]) -> Result<(), Error> {
     ];
     check(
         !name.is_empty()
-            && !name[0].is_ascii_digit()
+            && (name[0].is_ascii_uppercase() || !name[0].is_ascii())
             && !KEYWORDS.contains(&name)
             && name
                 .iter()

@@ -53,8 +53,12 @@ three numbers from 0 to 255 and no suffix, since `GET_VERSION` reports one byte 
   space, is shown as `\x20`, so no two values display alike.
 - `max_deposit` must be empty (chain default) or a single `ugnot` coin. This is the device's rule,
   narrower than gno's, so that the cap shown is the one the chain applies.
-- Review text whose length the payload sets is charged against its budget before it is rendered
-  or stored, so hostile payloads are refused instead of exhausting the heap.
+- Review text whose length the payload sets is charged against its budget before its displayed
+  form is rendered or kept, so hostile payloads are refused instead of exhausting the heap.
+  Before the charge a value sits only in bounded scratch space.
+- A transaction's gas limit is not zero, a path a message names is at most 256 bytes, a called
+  function is exported, and the packages of a transaction fit the largest transaction a gno
+  chain can take (8,257,536 bytes of file names and bodies).
 - A signing session closes on any command the app refuses and on any other instruction. The one
   exception is the busy answer during "Show address", which processes nothing and leaves a
   session as it is. A chunk is at most 255 bytes.

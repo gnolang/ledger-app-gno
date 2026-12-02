@@ -118,6 +118,9 @@ fn a_transaction_is_never_reviewed_as_a_proof() {
         r#""amount":[{"amount":"1","denom":"ugnot"}]"#,
         1,
     );
+    // Nor does it have gas for its own bytes.
+    assert_eq!(parse(&paid).err(), Some(Error::InvalidNumber));
+    let paid = paid.replacen(r#""gas":"0""#, r#""gas":"1""#, 1);
     let r = parse(&paid).unwrap();
     assert!(!r.off_chain);
     assert_eq!(
@@ -179,11 +182,12 @@ fn a_proof_is_one_message_and_nothing_else() {
     ] {
         assert_eq!(parse(&changed(msg, &msgs)).err(), Some(err), "{msgs}");
     }
-    // With a fee the send is a transaction, and the proof after it is refused.
+    // With a fee and gas the send is a transaction, and the proof after it
+    // is refused.
     let paid = |msgs: &str| {
         changed(msg, msgs).replacen(
-            r#""amount":[]"#,
-            r#""amount":[{"amount":"1","denom":"ugnot"}]"#,
+            r#""amount":[],"gas":"0""#,
+            r#""amount":[{"amount":"1","denom":"ugnot"}],"gas":"1""#,
             1,
         )
     };

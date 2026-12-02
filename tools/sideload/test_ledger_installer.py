@@ -109,6 +109,10 @@ class InstallTest(unittest.TestCase):
         lines = install_script().splitlines()
         self.assert_nothing_sent("\n".join([*lines[:2], lines[-1]]) + "\n", "does not load whole segments")
 
+    def test_script_missing_an_interior_load_is_not_sent(self) -> None:
+        lines = install_script().splitlines()
+        self.assert_nothing_sent("\n".join([*lines[:4], *lines[5:]]) + "\n", "command 5 does not load bytes right after")
+
     def test_script_of_another_app_is_not_sent(self) -> None:
         self.assert_nothing_sent(install_script(app_name="Bitcoin"), "does not delete the app named 'Gno.land'")
 

@@ -29,7 +29,8 @@ if [[ "${target}" == fuzz_parser ]]; then
 fi
 
 # Put the toolchain first on PATH: cargo-fuzz calls `cargo` and `rustc` by name.
-PATH="$(dirname "$(rustup which cargo --toolchain "${toolchain}")"):${PATH}"
+cargo_path="$(rustup which cargo --toolchain "${toolchain}")"
+PATH="$(dirname "${cargo_path}"):${PATH}"
 export PATH
 
 cd "${copy}/fuzz"
