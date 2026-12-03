@@ -1245,6 +1245,110 @@ fn a_later_message_does_not_lift_the_gate() {
     assert_eq!((r.blind, r.runs_code), (false, false));
 }
 
+#[test]
+fn an_earlier_message_does_not_lift_the_gate() {
+    let v = vectors();
+    let send = case(&v, "send");
+    let open = "\"msgs\":[";
+    let message =
+        &send[send.find(open).unwrap() + open.len()..send.find("],\"sequence\"").unwrap()];
+    for (name, blind) in [
+        ("addpkg", true),
+        ("run", true),
+        ("create_session_run", false),
+        ("create_session_minimal", false),
+    ] {
+        let doc = case(&v, name);
+        let at = doc.find(open).unwrap() + open.len();
+        let doc = format!("{}{},{}", &doc[..at], message, &doc[at..]);
+        let r = parse(&v.address, &doc).unwrap();
+        assert_eq!((r.blind, r.runs_code), (blind, true), "a send then {name}");
+        assert_eq!(r.fields.iter().filter(|f| f.name == "Message 2").count(), 1);
+    }
+}
+
+#[test]
+fn numbered_labels_are_charged_for_their_length() {
+    let v = vectors();
+    let memo = "é".repeat(MAX_VALUE_LEN / 2);
+    let call = case(&v, "call");
+    let start = call.find("\"msgs\":[").unwrap() + "\"msgs\":[".len();
+    let end = call.find("],\"sequence\"").unwrap();
+    let doc_of = |first: usize, second: usize| {
+        let message = |len: usize| {
+            let msg = call[start..end].replacen(
+                r#""args":["1","Hello","World"]"#,
+                &format!(r#""args":["{}"]"#, "a".repeat(len)),
+                1,
+            );
+            assert_ne!(msg, call[start..end]);
+            msg
+        };
+        format!(
+            "{}{},{}{}",
+            &call[..start],
+            message(first),
+            message(second),
+            &call[end..]
+        )
+        .replacen(r#""memo":"""#, &format!(r#""memo":"{memo}""#), 1)
+    };
+    let base = cost(&parse(&v.address, &doc_of(1, 1)).unwrap());
+    let room = MAX_REVIEW_BYTES - base;
+    assert!(room > 0 && room < 2 * (MAX_VALUE_LEN - 1), "{room}");
+    let first = 1 + room.min(MAX_VALUE_LEN - 1);
+    let second = 1 + room - (first - 1);
+    let r = parse(&v.address, &doc_of(first, second)).unwrap();
+    assert_eq!(cost(&r), MAX_REVIEW_BYTES);
+    assert_eq!(
+        r.fields
+            .iter()
+            .filter(|f| f.name.starts_with("Message "))
+            .count(),
+        2
+    );
+    // One byte more is within the limit until the labels are numbered,
+    // which the end of the payload does.
+    let doc = doc_of(first, second + 1);
+    let signer: [u8; encoding::ADDRESS_LEN] = v.address.as_bytes().try_into().unwrap();
+    let mut p = Parser::<HostHashes>::new(signer);
+    assert_eq!(p.feed(doc.as_bytes()), Ok(()));
+    assert_eq!(p.finish().err(), Some(Error::ReviewTooLarge));
+}
+
+#[test]
+fn a_denomination_has_its_characters_and_its_shortest_length() {
+    let v = vectors();
+    let fee = r#""denom":"ugnot""#;
+    let amount = r#""amount":"1234567ugnot""#;
+    for denom in ["_abc", "1abc", "Abc", "ab!", "abC", "ab c", "ab", "a", ""] {
+        assert_eq!(
+            changed(&v, "send", fee, &format!(r#""denom":"{denom}""#)).err(),
+            Some(Error::InvalidCoins),
+            "fee {denom}"
+        );
+        // In a coin string a leading digit belongs to the amount.
+        if denom.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        assert_eq!(
+            changed(&v, "send", amount, &format!(r#""amount":"5{denom}""#)).err(),
+            Some(Error::InvalidCoins),
+            "amount {denom}"
+        );
+    }
+    for denom in ["/abc", "abc", "a_.:/-9"] {
+        let r = changed(&v, "send", fee, &format!(r#""denom":"{denom}""#)).unwrap();
+        assert_eq!(value(&r, "Fee"), format!("1000 {denom}"));
+        let r = changed(&v, "send", amount, &format!(r#""amount":"5{denom}""#)).unwrap();
+        assert_eq!(value(&r, "Amount"), format!("5 {denom}"));
+    }
+}
+
+fn good_key() -> String {
+    base64(&[0x02; 33])
+}
+
 /// Standard base64 of bytes whose length is a multiple of three.
 fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1373,6 +1477,15 @@ fn a_package_hash_and_a_session_key_have_their_exact_form() {
                 parse(&v.address, &doc).err(),
                 Some(Error::InvalidEncoding),
                 "{name} {prefix:#x}"
+            );
+        }
+        // Base64 of another length than 33 bytes take, the empty one included.
+        for text in ["", &good_key()[..40], &format!("{}AAAA", good_key())] {
+            let doc = format!(r#"{head}"@type":"/tm.PubKeySecp256k1","value":"{text}"{tail}"#);
+            assert_eq!(
+                parse(&v.address, &doc).err(),
+                Some(Error::InvalidEncoding),
+                "{name} {text}"
             );
         }
         // Base64 with a character outside its alphabet, at the same length.

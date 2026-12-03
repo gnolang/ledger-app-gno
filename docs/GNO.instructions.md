@@ -64,7 +64,9 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
 - `account_number` is checked and signed but not shown. It identifies the account on its chain,
   which the review already names by the signer's address and the chain ID.
 - `fee` uses Cosmos's shape (`amount` + `gas`), not tm2's `std.Fee` (`gas_fee` + `gas_wanted`).
-  The fee is a single coin, so `amount` holds one positive coin. A second coin is refused as it
+  The fee is a single coin, so `amount` holds one coin, of 1 to `2^63 - 1`. Its amount is
+  checked when it closes and its denomination when that closes, which is also when the fee is
+  counted in the review. A second coin is refused as it
   opens. tm2 writes a zero fee as `[]`, never as `null` or a zero coin, but no transaction can
   have one: the zero coin loses its denomination on the wire and `Tx.ValidateBasic` refuses the
   fee as invalid. The device therefore refuses `[]` in a transaction. Only a sign-data document
@@ -112,7 +114,7 @@ Every type that can be decoded from a transaction (amino-registered in a `packag
 | `/vm.m_call` | `gno.land/pkg/sdk/vm/msgs.go` | `caller`, `send`, `max_deposit`, `pkg_path`, `func`, `args` | Clear sign |
 | `/vm.m_enable_pkg` | `gno.land/pkg/sdk/vm/msgs.go` | `approver`, `pkg_path`, `pkg_hash`, `pkg_height` | Clear sign |
 | `/vm.m_reject_pkg` | `gno.land/pkg/sdk/vm/msgs.go` | `sender`, `pkg_path` | Clear sign |
-| `/auth.m_create_session` | `tm2/pkg/sdk/auth/msgs.go` | `creator`, `session_key`, `expires_at`, `allow_paths`, `spend_limit`, `spend_period` | Clear sign, with warnings |
+| `/auth.m_create_session` | `tm2/pkg/sdk/auth/msgs.go` | `creator`, `session_key`, `expires_at`, `allow_paths`, `spend_limit`, `spend_period` | Clear sign, with warnings; setting-gated when it allows `vm/run` or `*` |
 | `/auth.m_revoke_session` | `tm2/pkg/sdk/auth/msgs.go` | `creator`, `session_key` | Clear sign |
 | `/auth.m_revoke_all_sessions` | `tm2/pkg/sdk/auth/msgs.go` | `creator` | Clear sign |
 | `/vm.m_addpkg` | `gno.land/pkg/sdk/vm/msgs.go` | `creator`, `package`, `send`, `max_deposit` | Fingerprint and highlights, setting-gated |
@@ -177,9 +179,10 @@ still be refused by the chain for those reasons.
   checksum other than the all-zero address.
 - `m_call`: `pkg_path` is a realm path as gno's `IsRealmPath` defines it and not an internal one
   (`IsInternalPath`). A realm path is `domain.tld/r/name[/name...]`: a domain of one or more
-  labels of 1 to 63 lowercase letters, digits and `-`, none starting or ending with `-` (a
-  package lives under its chain's domain, which gno's `ASCIIDomain` holds to that), a
-  top-level domain of 2 to 63 lowercase letters,
+  labels of 1 to 63 lowercase letters, digits and `-`, none starting or ending with `-`, a
+  top-level domain of 2 to 63 lowercase letters (lowercase and the top-level domain's length
+  are the package path grammar's; the shape of a label is that of the chain's own domain, under
+  which a package lives and which gno's `ASCIIDomain` checks),
   and names that start with a lowercase letter and continue in lowercase letters and digits, with
   single `_` or `-` only between two of them. With more than one name it does not end in `_test`.
   The path is one a deployment can have put a realm at (see "Package fields"): at most 256
@@ -223,8 +226,9 @@ still be refused by the chain for those reasons.
 - **Key.** `session_key` is a `/tm.PubKeySecp256k1` of 33 bytes starting `02` or `03`, in standard
   base64, in `m_create_session` and `m_revoke_session` alike. It is shown as its `g1` address.
   gno also takes other key types, such as Ed25519: the device refuses them. Like gno, the device
-  does not check that the bytes are a point of the curve. It refuses the account's own key: gno
-  refuses a session key whose address is an existing account's, and the signer's account exists.
+  does not check that the bytes are a point of the curve. It refuses the account's own key in both messages. gno
+  refuses to create a session whose key's address is an existing account's, and the signer's
+  account exists, so no such session can be created or be there to revoke.
 - **Allow-paths.** gno requires 1 to 8 entries, each one of `*`, `vm/run`, `vm/exec`,
   `vm/exec:<path>`, `bank/send` and `bank/multisend`. The path of a call entry is not empty and
   does not end in `/`. gno matches such an entry against the realm at that path **and every
@@ -270,8 +274,9 @@ works like this:
    and the VM keeper require:
    - `name` matches `[a-z][a-z0-9_]+`, so it has at least two characters, is at most 256
      bytes, and is not a Go keyword, which no file's `package` clause could declare.
-   - `path`, for `m_addpkg`, is at most 256 bytes and is a realm path (`domain.tld/r/...`, as
-     `m_call` describes it) or a pure package path, the same with `p` for `r`. It does not end in
+   - `path`, for `m_addpkg`, is at most 256 bytes and is a realm path (`domain.tld/r/...`, in the
+     grammar `m_call` gives; an internal path, which a call may not name, is a valid one to
+     deploy, approve or reject) or a pure package path, the same with `p` for `r`. It does not end in
      `_test` or `_filetest`, and its last element is not `filetests`. The package's name is the last element of the path, or the one
      before it when the last is a version (`v0`, `v1`, `v2`...); a path that ends in two versions
      is refused. For `m_run` the path is empty or exactly `gno.land/e/<caller>/run`. The chain
@@ -315,7 +320,7 @@ works like this:
    any warning about lists cut short; the package path and name; the imports and the addresses in
    code (see "Highlights"); the file count; the first 16 files, each with its size, then "and N
    more" if there are more; the source size, which is the decoded bytes of this package's file bodies, without their names; the fingerprint, in full hex; `send`, under
-   "Send" for `m_addpkg` and "Send to self" for `m_run`; for `m_run`, `max_send`; and
+   "Send" for `m_addpkg` and "Send to self" for `m_run`, either reading "None" when it is empty; for `m_run`, `max_send`; and
    `max_deposit`. The transaction's memo (if any), fee, gas limit and chain ID close the review.
 5. **Highlights** (`src/tx/source.rs`). While hashing each body, a single-pass Go tokenizer
    collects what an attacker would have to change to redirect funds or reach other realms:
@@ -327,7 +332,8 @@ works like this:
      word too; in a string literal they end it, so an address between typographic quotes or
      dashes is found, and so is one beside an escape such as `\x20` or `\n`, which is read
      as the one character it stands for. All-uppercase bech32 is accepted by the chain, so it is matched too and
-     shown lowercase. The signer's own address is marked "(you)".
+     shown lowercase. So is an address spelt with a bech32m checksum, which gno's decoder also
+     takes: it is shown in the bech32 spelling gno writes. The signer's own address is marked "(you)".
 
    Both lists are distinct values in order of first appearance, cut at 16 imports and 8
    addresses with a warning when there are more. Only files the chain executes count: `.gno`
@@ -591,7 +597,7 @@ default).
 
 ### Send with memo
 
-A memo is shown when present, before the fee.
+A memo that is not empty is shown before the fee.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00000.png" width="96" alt="test_sign_clear_send_memo 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00001.png" width="96" alt="test_sign_clear_send_memo 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00002.png" width="96" alt="test_sign_clear_send_memo 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00003.png" width="96" alt="test_sign_clear_send_memo 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00004.png" width="96" alt="test_sign_clear_send_memo 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send_memo/00005.png" width="96" alt="test_sign_clear_send_memo 5"></p>
 
@@ -603,7 +609,7 @@ Control characters, non-ASCII text and backslashes are shown as `\xNN` and `\\`,
 
 ### Realm call
 
-`/vm.m_call`: realm, function and every argument, each escaped like any other value.
+`/vm.m_call`: realm, function and every argument, each escaped like any other value, then what is sent with the call ("None" when `send` is empty) and the deposit cap ("Chain default" when `max_deposit` is empty).
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_clear_call/00000.png" width="96" alt="test_sign_clear_call 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_call/00001.png" width="96" alt="test_sign_clear_call 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_call/00002.png" width="96" alt="test_sign_clear_call 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_call/00003.png" width="96" alt="test_sign_clear_call 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_call/00004.png" width="96" alt="test_sign_clear_call 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_call/00005.png" width="96" alt="test_sign_clear_call 5"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_call/00006.png" width="96" alt="test_sign_clear_call 6"></p>
 

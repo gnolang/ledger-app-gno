@@ -350,7 +350,7 @@ impl Scanner {
         if addr.iter().all(|c| !c.is_ascii_lowercase()) {
             addr.make_ascii_lowercase();
         }
-        if encoding::validate_address(&addr).is_ok() {
+        if let Some(addr) = encoding::literal_address(&addr) {
             self.found.add_address(&addr);
         }
     }

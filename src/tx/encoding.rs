@@ -52,17 +52,20 @@ fn address_to_u5(addr: &[u8; 20]) -> [u8; 32] {
     out
 }
 
-/// Encodes a 20-byte account address as `g1...`.
-pub fn encode_address(addr: &[u8; 20]) -> [u8; ADDRESS_LEN] {
-    let data = address_to_u5(addr);
+/// The final constant of a bech32 checksum, and of a bech32m one.
+const BECH32_CONST: u32 = 1;
+const BECH32M_CONST: u32 = 0x2bc8_30a3;
+
+/// Spells 32 five-bit values as a `g1...` address with a bech32 checksum.
+fn address_from_u5(data: &[u8; 32]) -> [u8; ADDRESS_LEN] {
     let mut chk = bech32_hrp_checksum_state(ADDRESS_HRP.as_bytes());
-    for &d in &data {
+    for &d in data {
         chk = bech32_polymod_step(chk, d);
     }
     for _ in 0..6 {
         chk = bech32_polymod_step(chk, 0);
     }
-    chk ^= 1;
+    chk ^= BECH32_CONST;
 
     let mut out = [0u8; ADDRESS_LEN];
     out[0] = b'g';
@@ -76,28 +79,52 @@ pub fn encode_address(addr: &[u8; 20]) -> [u8; ADDRESS_LEN] {
     out
 }
 
-/// Checks that `s` is a lowercase `g1...` address with a valid checksum.
-///
-/// Uppercase is valid bech32, but gno renders addresses in lowercase, and
-/// accepting both would let two different sign docs display identically.
-pub fn validate_address(s: &[u8]) -> Result<(), Error> {
+/// Encodes a 20-byte account address as `g1...`.
+pub fn encode_address(addr: &[u8; 20]) -> [u8; ADDRESS_LEN] {
+    address_from_u5(&address_to_u5(addr))
+}
+
+/// Reads a lowercase `g1...` string: its 32 five-bit values and what its
+/// checksum leaves, which names the checksum's kind.
+fn read_address(s: &[u8]) -> Result<([u8; 32], u32), Error> {
     if s.len() != ADDRESS_LEN || &s[..2] != b"g1" {
         return Err(Error::InvalidAddress);
     }
     let mut chk = bech32_hrp_checksum_state(ADDRESS_HRP.as_bytes());
-    let mut data = [0u8; ADDRESS_LEN - 2];
-    for (d, &c) in data.iter_mut().zip(&s[2..]) {
-        *d = BECH32_CHARSET
+    let mut data = [0u8; 32];
+    for (i, &c) in s[2..].iter().enumerate() {
+        let d = BECH32_CHARSET
             .iter()
             .position(|&x| x == c)
             .ok_or(Error::InvalidAddress)? as u8;
-        chk = bech32_polymod_step(chk, *d);
+        chk = bech32_polymod_step(chk, d);
+        if let Some(slot) = data.get_mut(i) {
+            *slot = d;
+        }
     }
-    if chk != 1 {
-        return Err(Error::InvalidAddress);
-    }
+    Ok((data, chk))
+}
+
+/// Checks that `s` is a lowercase `g1...` address with a valid checksum.
+///
+/// Uppercase is valid bech32, but gno renders addresses in lowercase, and
+/// accepting both would let two different sign docs display identically.
+/// The same goes for a bech32m checksum, which gno never writes.
+pub fn validate_address(s: &[u8]) -> Result<(), Error> {
     // 32 five-bit groups carry 160 bits exactly, so there is no padding to check.
-    Ok(())
+    match read_address(s)? {
+        (_, BECH32_CONST) => Ok(()),
+        _ => Err(Error::InvalidAddress),
+    }
+}
+
+/// The address a lowercase `g1...` literal in source stands for, in the
+/// spelling gno writes. gno's decoder takes a bech32 or a bech32m checksum.
+pub fn literal_address(s: &[u8]) -> Option<[u8; ADDRESS_LEN]> {
+    match read_address(s).ok()? {
+        (data, BECH32_CONST | BECH32M_CONST) => Some(address_from_u5(&data)),
+        _ => None,
+    }
 }
 
 /// Decodes standard, padded base64 into `out`, which it must fill exactly.

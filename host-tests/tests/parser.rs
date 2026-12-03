@@ -197,6 +197,108 @@ fn multiple_messages_are_numbered() {
         &names[..6],
         ["Message 1", "To", "Amount", "Message 2", "To", "Amount"]
     );
+
+    // Each message keeps its own values, in the payload's order.
+    let first = "g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5";
+    let second = "g1jvelajgq7ue8ns4zjj32xvxwkazww89rf6cwuc";
+    let doc = case(&v, "two_msgs");
+    let at = doc.rfind(first).unwrap();
+    let doc = format!("{}{}{}", &doc[..at], second, &doc[at + first.len()..]);
+    let f = fields(&parse(&v.address, &doc).unwrap());
+    assert_eq!(
+        f[..6],
+        pairs(&[
+            ("Message 1", "Send"),
+            ("To", first),
+            ("Amount", "0.000001 GNOT"),
+            ("Message 2", "Send"),
+            ("To", second),
+            ("Amount", "0.000002 GNOT"),
+        ])[..]
+    );
+}
+
+#[test]
+fn each_package_of_a_transaction_has_its_own_fingerprint() {
+    let v = vectors();
+    let doc = case(&v, "run");
+    let start = doc.find("\"msgs\":[").unwrap() + "\"msgs\":[".len();
+    let end = doc.find("],\"sequence\"").unwrap();
+    let other = doc[start..end].replacen("\"body\":\"", "\"body\":\"// other\\n", 1);
+    assert_ne!(other, doc[start..end]);
+    let two = format!("{},{}{}", &doc[..end], other, &doc[end..]);
+    let decoded: Value = serde_json::from_str(&two).unwrap();
+    let expected: Vec<String> = (0..2)
+        .map(|i| {
+            let mut h = Sha256::new();
+            for f in decoded["msgs"][i]["package"]["files"].as_array().unwrap() {
+                let name = f["name"].as_str().unwrap().as_bytes();
+                h.update((name.len() as u32).to_be_bytes());
+                h.update(name);
+                h.update(Sha256::digest(f["body"].as_str().unwrap().as_bytes()));
+            }
+            h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        })
+        .collect();
+    assert_ne!(expected[0], expected[1]);
+    let r = parse(&v.address, &two).unwrap();
+    let shown: Vec<&str> = r
+        .fields
+        .iter()
+        .filter(|f| f.name == "Fingerprint")
+        .map(|f| f.value.as_str())
+        .collect();
+    assert_eq!(shown, expected);
+    // Each follows its own message's label.
+    let order: Vec<&str> = r
+        .fields
+        .iter()
+        .filter(|f| f.name.starts_with("Message ") || f.name == "Fingerprint")
+        .map(|f| f.name.as_ref())
+        .collect();
+    assert_eq!(
+        order,
+        ["Message 1", "Fingerprint", "Message 2", "Fingerprint"]
+    );
+}
+
+#[test]
+fn a_signed_address_has_the_checksum_gno_writes() {
+    // gno's decoder also takes a bech32m checksum, but gno never writes
+    // one, so sign bytes that hold it are not the bytes a chain verifies.
+    let v = vectors();
+    let to = "g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5";
+    let doc = case(&v, "send");
+    assert_eq!(doc.matches(to).count(), 1);
+    assert_eq!(
+        parse(&v.address, &doc.replacen(to, &bech32m(to), 1)).err(),
+        Some(Error::InvalidAddress)
+    );
+    assert_eq!(
+        parse(
+            &v.address,
+            &doc.replacen(&v.address, &bech32m(&v.address), 1)
+        )
+        .err(),
+        Some(Error::SignerMismatch)
+    );
+}
+
+#[test]
+fn a_comma_is_followed_by_another_element() {
+    let v = vectors();
+    let doc = case(&v, "send");
+    for before in ["}],\"sequence\"", "],\"sequence\""] {
+        let at = doc.find(before).unwrap();
+        let bad = format!("{},{}", &doc[..at], &doc[at..]);
+        let mut p = Parser::<HostHashes>::new(signer(&v.address));
+        assert_eq!(p.feed(&bad.as_bytes()[..at + 1]), Ok(()), "{before}");
+        assert_eq!(
+            p.feed(&bad.as_bytes()[at + 1..at + 2]),
+            Err(Error::Syntax),
+            "{before}"
+        );
+    }
 }
 
 #[test]
@@ -539,6 +641,37 @@ fn with_render_body(v: &Vectors, body: &str) -> String {
     format!("{}{}{}", &doc[..start], body, &doc[end..])
 }
 
+/// A `g1` address spelt with a bech32m checksum (BIP-350), computed here
+/// from the specification and not with the device's code.
+fn bech32m(address: &str) -> String {
+    const CHARSET: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    const GENERATOR: [u32; 5] = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+    let data: Vec<u8> = address.as_bytes()[2..34]
+        .iter()
+        .map(|c| CHARSET.iter().position(|x| x == c).unwrap() as u8)
+        .collect();
+    // The expanded prefix "g", the data, and six zeros for the checksum.
+    let mut values = vec![b'g' >> 5, 0, b'g' & 31];
+    values.extend(&data);
+    values.extend([0u8; 6]);
+    let mut chk: u32 = 1;
+    for v in values {
+        let top = chk >> 25;
+        chk = (chk & 0x1ff_ffff) << 5 ^ v as u32;
+        for (i, g) in GENERATOR.iter().enumerate() {
+            if top >> i & 1 == 1 {
+                chk ^= g;
+            }
+        }
+    }
+    chk ^= 0x2bc8_30a3;
+    let mut out = address[..34].to_string();
+    for i in 0..6 {
+        out.push(CHARSET[(chk >> (5 * (5 - i)) & 31) as usize] as char);
+    }
+    out
+}
+
 fn highlights(v: &Vectors, render_body: &str) -> (Vec<String>, Vec<String>) {
     let f = package_fields(&v.address, &with_render_body(v, render_body));
     let get = |name: &str| {
@@ -663,6 +796,25 @@ fn source_scanner_resists_evasion() {
     for after in ["u0141", "U00000141"] {
         assert_eq!(listed(&format!("{found}\\\\{after}"))[0], found, "{after}");
     }
+    // gno reads an address under either checksum, bech32 or bech32m. One
+    // written with the latter is listed as gno itself would write it.
+    let other_spelling = bech32m(found);
+    assert_ne!(other_spelling, found);
+    assert_eq!(&other_spelling[..34], &found[..34]);
+    assert_eq!(listed(&other_spelling)[0], found);
+    assert_eq!(listed(&other_spelling.to_uppercase())[0], found);
+    assert_eq!(listed(&format!("{found} {other_spelling}"))[0], found);
+    assert_eq!(listed(&format!("{found} {other_spelling}")).len(), 3);
+    // The signer's own, so spelt, is theirs all the same, and comes first
+    // here because this file is read before the one that names it.
+    assert_eq!(
+        listed(&bech32m(&v.address)),
+        vec![me.clone(), treasurer.to_string()]
+    );
+    // A checksum that is neither is no address.
+    let mut neither = found.to_string().into_bytes();
+    neither[39] = if neither[39] == b'q' { b'p' } else { b'q' };
+    assert_eq!(listed(core::str::from_utf8(&neither).unwrap()), untouched);
     // Go drops a carriage return from a raw string, so it splits nothing.
     let (half, rest) = found.split_at(20);
     let (_, addrs) = highlights(
@@ -983,6 +1135,9 @@ fn text_that_cannot_become_valid_is_refused_where_it_goes_wrong() {
         (&b"\xf5"[..], Some(0)),
         // The line and paragraph separators, raw: their last byte.
         (&b"\xe2\x80\xa8"[..], Some(2)),
+        (&b"\xe2\x80\xa9"[..], Some(2)),
+        (&b"\xe2\x80\xa7"[..], None),
+        (&b"\xe2\x80\xaa"[..], None),
         // Escapes gno writes.
         (&b"\\u0000"[..], None),
         (&b"\\u001f"[..], None),
@@ -1115,6 +1270,39 @@ fn encoding_helpers() {
     let mut out = [0u8; 2];
     assert!(encoding::decode_base64(b"AAB=", &mut out).is_err());
     encoding::decode_base64(b"AAA=", &mut out).unwrap();
+    // The text has exactly the length of what it fills, padding included,
+    // and the padding is `=`.
+    for short in [&b""[..], b"AAA", b"AAAAAAA="] {
+        assert!(encoding::decode_base64(short, &mut out).is_err());
+    }
+    assert!(encoding::decode_base64(b"AAAA", &mut out).is_err());
+    assert!(encoding::decode_base64(b"AAAB", &mut out).is_err());
+    let mut one = [0u8; 1];
+    encoding::decode_base64(b"AA==", &mut one).unwrap();
+    assert!(encoding::decode_base64(b"AAA=", &mut one).is_err());
+    assert!(encoding::decode_base64(b"AA=A", &mut one).is_err());
+    assert!(encoding::decode_base64(b"AAAA", &mut one).is_err());
+    // A number is digits and nothing else.
+    for text in [
+        &b"1a"[..],
+        b"a1",
+        b"1 ",
+        b"+1",
+        b"-1",
+        b"1.0",
+        b"0x1",
+        b"1e3",
+        b"/",
+        b":",
+    ] {
+        assert_eq!(
+            encoding::parse_u64(text),
+            Err(Error::InvalidNumber),
+            "{text:?}"
+        );
+    }
+    assert_eq!(encoding::parse_u64(b"0"), Ok(0));
+    assert_eq!(encoding::parse_u64(b"09"), Err(Error::InvalidNumber));
 }
 
 /// What the near-limit fixture costs the review, of MAX_REVIEW_BYTES.
@@ -1442,6 +1630,15 @@ fn the_lexer_stops_at_its_depth_and_key_length() {
     let open = format!("{{\"k\":{}", "[".repeat(7));
     assert_eq!(lexer.feed(open.as_bytes(), &mut AnySink), Ok(()));
     assert_eq!(lexer.feed(b"[", &mut AnySink), Err(Error::TooDeep));
+    // A container is closed by its own bracket.
+    for doc in [
+        r#"{"k":["v"}}"#,
+        r#"{"k":{"k":"v"]}"#,
+        r#"{"k":"v"]"#,
+        r#"{"k":[]]"#,
+    ] {
+        assert_eq!(lex(doc), Err(Error::Syntax), "{doc}");
+    }
     // A key of 32 bytes, and none of 33.
     let keyed = |len: usize| format!("{{\"{}\":\"v\"}}", "k".repeat(len));
     assert_eq!(lex(&keyed(32)), Ok(()));

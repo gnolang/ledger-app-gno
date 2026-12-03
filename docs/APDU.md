@@ -163,7 +163,9 @@ What a host does after an answer other than `OK` depends on who answered:
   has it opened again if it is not, and then sends the path. The reply to
   `B0 01` is not the reply of `GET_APP_NAME`: it is the byte `01`, the name's
   length and the name, the version's length and the version, then `01` and a
-  byte of flags. The host compares the name it decodes with `Gno.land`.
+  byte of flags. The host requires the status `0x9000`, then compares the name
+  it decodes with `Gno.land`: a reply cut short by an error can hold the name
+  too.
 
 The app exits if it cannot deliver its reply to a command it accepted, or its
 busy answer during "Show address". The answers the SDK gives on its own (busy
@@ -236,15 +238,18 @@ that of the first check to fail, not of the first invalid byte:
 - A package is checked when it closes: for a file to execute; in a
   deployment, for its `gnomod.toml`; and in a script without one, for the
   size of its `gno.mod`. What closing adds to the review is counted then: the
-  number of files, the source size, the fingerprint, "None" for an empty
-  list, and the notices of lists cut short ("and N more", the two warnings).
+  number of files, the source size, the fingerprint, "Imports" as "None" or "Addresses in code" as "None found"
+  for an empty list, and the notices of lists cut short ("and N more", the two warnings).
   A package can therefore pass every file and exceed a review limit at its
   `}`.
-- A ninth message is refused with `TX_TOO_LARGE` when its type closes, not at
-  its `{` (an unknown type is `TX_PARSING_FAIL` first), and a ninth entry of a
+- A ninth message is refused with `TX_TOO_LARGE` when its `@type` closes on
+  a transaction type, not at its `{` (an unknown type, or a proof's `type`,
+  is `TX_PARSING_FAIL` first), and a ninth entry of a
   session's allow-paths with `TX_PARSING_FAIL` when its string closes.
 - The document must be complete when the last chunk has been read. That
-  chunk may be empty, after a chunk that ended the document.
+  chunk may be empty, after a chunk that ended the document. Nothing follows
+  the document's last `}`: any byte after it, a space included, is refused
+  with `TX_PARSING_FAIL` in the chunk that brings it.
 - The review is completed when the last chunk has been read. The bytes of a
   transaction's memo, fee, gas, chain ID and sequence, and of a proof's chain
   ID, were counted when the quote that closes each arrived: a value that
