@@ -96,7 +96,7 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
 ## Signature
 
 - ECDSA secp256k1 over `SHA-256(sign_bytes)`, not the Keccak-256 the boilerplate used, with
-  the deterministic nonce of RFC 6979 (SHA-256), as gno's own signer: the device's signature
+  the deterministic nonce of RFC 6979 (SHA-256), as gno's own signer: for the same payload and the same key, the device's signature
   equals gno's byte for byte.
 - Return a 64-byte `R || S` signature with low-S. tm2 rejects any other length, and both of its
   verifiers reject high-S. Do not return DER.
@@ -136,12 +136,12 @@ or its module file
 - each message's `ValidateBasic`;
 - of `Tx.ValidateBasic`, what a sign doc holds: the gas limit and the fee. Signatures are not
   part of it;
-- three bounds that hold for a transaction delivered to a running chain, whatever its
-  parameters: a gas limit above zero; a
+- two bounds that hold for a transaction delivered to a running chain, whatever its
+  parameters: a gas limit above zero, and a
   path of at most 256 bytes for a deployment and for the package an `m_call`, an `m_enable_pkg`
-  or an `m_reject_pkg` names (the path in a session's call entry is not limited this way); and
-  packages whose files, decoded, are no larger than the largest transaction a chain's mempool
-  can be set to admit;
+  or an `m_reject_pkg` names (the path in a session's call entry is not limited this way);
+- one bound on what can be submitted at all: packages whose files, decoded, are no larger than
+  the largest transaction a chain's mempool can be set to admit;
 - tm2's `MemPackage.ValidateBasic`, and of the GnoVM's `ValidateMemPackageAny` the rules about a
   package's name, path and file names;
 - the VM keeper's checks of a deployment's path, files and coins;
@@ -163,7 +163,9 @@ still be refused by the chain for those reasons.
   must be exactly what the chain will verify.
 - Fields tagged `omitempty` (`m_call.args`; `m_run.max_send`; `m_create_session.spend_limit`,
   `spend_period`; a package's `type`) may be absent. Absent and present-but-empty are different
-  signed bytes: the device accepts exactly what amino emits and rejects the other form.
+  signed bytes: the device accepts what amino emits for an empty value, which is no field, and rejects the
+  other form. (A package's `type` is narrower still, see "Package fields": amino can write one
+  with an empty value, which the device refuses.)
   `m_create_session.allow_paths` is also `omitempty`, but gno refuses a session without it, so
   the device requires it.
 - Each message's signer field (`from_address`, `caller`, `creator`, `approver`, `sender`) must
@@ -527,7 +529,8 @@ has to be kept for the review:
   (`TX_TOO_LARGE` at the byte beyond). This is `MaxBlockDataBytesLimit` less
   `MaxBlockOverheadBytes`, the most a chain can set as the size of an encoded transaction its
   mempool admits, which holds these bytes as they are. Packages over it could never be submitted
-  to a chain (a block's own size limit is checked for the block, not for each transaction);
+  to a chain through its mempool (a block's own size limit is checked for the block, not for
+  each transaction);
   packages just under it are still too large once the rest of the transaction is counted. The
   sign bytes can be several times longer, where JSON escapes the source, and stay far below any
   length the device's SHA-256 could not hash.
@@ -624,7 +627,7 @@ Control characters, non-ASCII text and backslashes are shown as `\xNN` and `\\`,
 
 ### Two messages
 
-Each message is labelled "Message N", followed by the transaction fields.
+After the sequence and the signer, each message is labelled "Message N" and followed by its own fields; the memo, if any, the fee, the gas limit and the chain ID close the review.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_clear_two_msgs/00000.png" width="96" alt="test_sign_clear_two_msgs 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_two_msgs/00001.png" width="96" alt="test_sign_clear_two_msgs 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_two_msgs/00002.png" width="96" alt="test_sign_clear_two_msgs 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_two_msgs/00003.png" width="96" alt="test_sign_clear_two_msgs 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_two_msgs/00004.png" width="96" alt="test_sign_clear_two_msgs 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_two_msgs/00005.png" width="96" alt="test_sign_clear_two_msgs 5"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_two_msgs/00006.png" width="96" alt="test_sign_clear_two_msgs 6"></p>
 

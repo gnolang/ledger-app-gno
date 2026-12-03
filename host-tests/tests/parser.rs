@@ -1514,7 +1514,8 @@ fn strings_must_be_encoded_as_gno_encodes_them() {
         assert!(parse(&v.address, &memo_doc(&v, memo)).is_ok(), "{memo:?}");
     }
 
-    // Raw bytes must be valid UTF-8: gno replaces anything else.
+    // Raw bytes must be valid UTF-8: gno refuses to build a payload over
+    // anything else.
     let base = memo_doc(&v, "MEMO");
     let at = base.find("MEMO").unwrap();
     for bad in [

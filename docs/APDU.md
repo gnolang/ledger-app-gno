@@ -4,8 +4,11 @@ All of the app's commands use `CLA = 0xE0`. Responses end with a two-byte status
 precedes it where listed. Integers are big-endian. A host sends short APDUs,
 whose data field is at most 255 bytes, without an `Le` byte: after the four
 header bytes comes nothing, or a length and exactly that many bytes of data. A
-trailing `Le` is read as a length that disagrees with the data, and the frame
-is refused with `WRONG_APDU_LENGTH`. The SDK also decodes a well-formed
+byte after a complete data field makes the frame's length disagree with its
+data, and the frame is refused with `WRONG_APDU_LENGTH`. A fifth byte after a
+bare header is read as the length: `00` is an empty data field, so the command
+runs as if the byte were not there, and any other value is such a
+disagreement. The SDK also decodes a well-formed
 extended-length APDU, which gains nothing: no command takes more than 255
 bytes of data.
 
@@ -59,8 +62,9 @@ address length (1) = 40 | bech32 address, ASCII, e.g. g1... (40)
 ```
 
 Either mode derives the key first: a derivation the system refuses, or a
-hash that fails, ends the app without an answer (see "When a session
-closes"), and `KEY_DERIVE_FAIL` is the public key's computation failing.
+hash that fails, ends the app, and the host receives `0xE000` or no answer
+(see "When a session closes"). `KEY_DERIVE_FAIL` is the public key's
+computation failing.
 
 With `P1 = 0x00` the key and the address are returned at once, with nothing
 shown: the host has no proof the user saw them. With `P1 = 0x01` the address is
@@ -111,7 +115,9 @@ that passes the limit returns `TX_TOO_LARGE`.
 Response: `signature (64)`, which is `R (32) | S (32)` with S in the lower half
 of the group order, over `SHA-256(payload)`. This is the form tm2 verifies. The
 nonce is the deterministic one of RFC 6979 with SHA-256, for a transaction and
-a proof alike, so the same payload and path always give the same bytes.
+a proof alike, so the same payload under the same key always gives the same
+bytes (a path names another key once the device's seed or passphrase
+changes).
 
 For a transaction the host puts these bytes in the transaction's signature
 together with the compressed public key of the signing path, which
@@ -215,7 +221,9 @@ quote that closes it arrives, a rule about two fields when the later one
 closes, an object's when its `}` arrives. The list below names the points a
 host is most likely to meet and is not a complete table of them. A host
 relies on the status it receives, never on the chunk in which it comes: any
-refusal closes the session, whichever chunk brought it.
+of the statuses below closes the session, whichever chunk brought it. The
+busy answer `0x6901` is not one of them and closes nothing ("When a session
+closes").
 
 The payload is checked as it arrives, and each check runs when what it needs
 is complete. That is sometimes later than the bytes at fault, so the status is
