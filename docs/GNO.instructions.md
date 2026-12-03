@@ -209,9 +209,12 @@ still be refused by the chain for those reasons.
 - `m_enable_pkg` alone has `pkg_hash` and `pkg_height`; in an `m_reject_pkg` they are unknown
   keys. `pkg_hash` is exactly 64 lowercase hex characters and is shown in full: it is the
   `PackageContentHash` the approver is vouching for. `pkg_height` is shown as the block of the submission. `0` pins none: gno then approves
-  whatever submission has the hash, so the device warns and shows "Any block (not pinned)". gno
-  compares the hash and the height for an approval delivered to a running chain, and neither
-  when it replays a past chain's history.
+  whatever submission has the hash, so the device warns and shows "Any block (not pinned)". For
+  an approval delivered to a running chain, gno requires the parked package to have that hash
+  and, for a height other than zero, to have been submitted in that block. The hash covers the
+  source and not the submission's own terms, such as its `max_deposit`, and a height names a
+  block, in which a submitter can have replaced one submission by another. At genesis, which
+  includes the replay of a past chain's history, gno compares neither.
 
 ### Sessions
 
@@ -245,7 +248,9 @@ still be refused by the chain for those reasons.
   another existing account's.
 - **Spending.** `spend_limit`, when present, is a valid non-empty coin set. Absent, it is shown
   as "None (cannot spend your coins)": gno counts gas fees against the limit, so such a session cannot pay
-  a fee either. It also counts the storage deposits a call locks, and does not give the allowance back when a deposit is refunded. When a session is a transaction's first signer, gno first checks the fee and the amounts that signer's messages declare against what is left of the limit, a send to the account itself included. What is deducted is what then leaves the account, whichever signer the session is: a send to the account itself is not. The limit is on the account's own coins: a session allowed to call a realm can
+  a fee either. How gno draws on a limit (fees, coins sent, storage deposits, and what it checks
+  before a transaction runs) is the chain's accounting, in `tm2/pkg/sdk/auth` and the VM keeper:
+  the device shows the limit and does not model its use. The limit is on the account's own coins: a session allowed to call a realm can
   still make that realm pay out of the realm's coins. `spend_period`, when present, is from 1 to 2,592,000 seconds (30 days,
   `MaxSpendPeriod`). Absent with a limit, the limit is a lifetime one, shown as "Lifetime (never
   resets)". Absent without a limit, nothing is shown for it.
@@ -300,7 +305,8 @@ works like this:
    `SHA-256(for each file: u32be(len(name)) | name | SHA-256(body))` over the decoded files.
    Each body is hashed on its own because amino sorts `body` before `name`. This is **not** gno's
    `PackageContentHash`, the `pkg_hash` of an approval, which rewrites `gnomod.toml` before
-   hashing and needs a TOML parser, sorts the files by name, and frames each differently: the
+   hashing (it sets the module to the deployment path, empties the `[addpkg]` section and
+   writes the file in gno's own form) and so needs a TOML parser, sorts the files by name, and frames each differently: the
    SHA-256 of, for each file, `<len(name)>:<name><len(body)>:<body>` with the lengths in decimal.
    `docs/APDU.md` is the normative definition.
 4. **Review screens.** After the blind-signing warning and the transaction's sequence and
@@ -616,7 +622,7 @@ Each message is labelled "Message N", followed by the transaction fields.
 ### Reject package
 
 `/vm.m_reject_pkg`: it deletes the submission parked at the path, leaves a package already live
-there as it is, and refunds no submission charge. The chain takes it from an approver, from
+there as it is, and refunds no submission charge. A running chain takes it from an approver, from
 the submitter, or from the owner of the live package at that path.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00000.png" width="96" alt="test_sign_clear_reject_pkg 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00001.png" width="96" alt="test_sign_clear_reject_pkg 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00002.png" width="96" alt="test_sign_clear_reject_pkg 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00003.png" width="96" alt="test_sign_clear_reject_pkg 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00004.png" width="96" alt="test_sign_clear_reject_pkg 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00005.png" width="96" alt="test_sign_clear_reject_pkg 5"></p>

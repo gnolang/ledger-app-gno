@@ -160,7 +160,10 @@ What a host does after an answer other than `OK` depends on who answered:
   step 1. Resending the chunk could feed the same bytes twice. The app may
   also have stopped, since the SDK panics when the system fails to hand it a
   command: the host first checks that Gno.land is the running app (`B0 01`),
-  has it opened again if it is not, and then sends the path.
+  has it opened again if it is not, and then sends the path. The reply to
+  `B0 01` is not the reply of `GET_APP_NAME`: it is the byte `01`, the name's
+  length and the name, the version's length and the version, then `01` and a
+  byte of flags. The host compares the name it decodes with `Gno.land`.
 
 The app exits if it cannot deliver its reply to a command it accepted, or its
 busy answer during "Show address". The answers the SDK gives on its own (busy
@@ -196,7 +199,11 @@ that of the first check to fail, not of the first invalid byte:
 - JSON syntax and string escaping are checked byte by byte, a key's bytes
   included: a key holds printable ASCII other than `"`, `\`, `<`, `>` and `&`, at
   most 32 bytes of it, and any other byte, or a 33rd, is refused at once.
-  That a key is known and in order is checked when it closes.
+  That a key is known and in order is checked when it closes. A required key
+  that is missing is refused with `TX_PARSING_FAIL` when the next key of its
+  object closes, or at the object's `}` if it was the last: a message without
+  its signer field is refused so, where one that names another account
+  returns `TX_WRONG_SIGNER` when that address closes.
 - A string value's length is checked as its bytes arrive: the chunk that
   holds the 513th decoded byte of a memo, or the 257th of a file name, is
   refused, wherever the value ends. Its content is checked when it closes.
@@ -213,7 +220,8 @@ that of the first check to fail, not of the first invalid byte:
   returns `TX_TOO_LARGE`, for the memo.
 - A file is checked when its name closes, after its body: the name, its order,
   the length of its imports and, for a `gnomod.toml`, its size. A deployment's
-  `gno.mod` is refused there too. What the file adds to the review is counted
+  `gno.mod` is refused there too, and so is a test file (`*_test.gno`,
+  `*_filetest.gno`) in a script. What the file adds to the review is counted
   there, in bytes and in fields: its entry in the list of files and the
   imports and addresses first found in it. A field that follows finds those
   already counted.
@@ -241,7 +249,11 @@ that of the first check to fail, not of the first invalid byte:
   transaction's memo, fee, gas, chain ID and sequence, and of a proof's chain
   ID, were counted when the quote that closes each arrived: a value that
   takes the review over its byte limit is refused in the chunk that holds
-  that quote, not the one that holds its last character. What is counted only at the end: those
+  that quote, not the one that holds its last character. The gas is counted
+  for either kind of document when it closes, and a proof gets its 12 bytes
+  back when its message type closes, since a proof's gas is not shown: a
+  document that is over the limit before that point is refused as too large,
+  whatever else is wrong with it. What is counted only at the end: those
   fields against the limit of 58, with the signer's; the signer's bytes; and
   with several messages the longer "Message N" labels. A document sent whole
   in a chunk that says more follows can therefore be acknowledged, and the
@@ -347,7 +359,9 @@ Two things to note:
 - The body is hashed separately because amino sorts `body` before `name`, so
   the device sees each body before it knows the file's name.
 - This is not gno's `PackageContentHash`, the `pkg_hash` an approval names.
-  gno rewrites `gnomod.toml` first, sorts the files by name, and hashes for
+  gno rewrites `gnomod.toml` first (the module set to the deployment path,
+  the `[addpkg]` section emptied, the file written in gno's own form), sorts
+  the files by name, and hashes for
   each `<len(name)>:<name><len(body)>:<body>`, with the lengths in decimal.
   The fingerprint covers the files exactly as sent.
 
