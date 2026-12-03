@@ -17,7 +17,7 @@ Ledger Live.
    | Windows | `…-installer-windows-x86_64.exe` |
    | macOS (Apple Silicon: M1, M2…) | `…-installer-macos-arm64` |
    | macOS (Intel) | `…-installer-macos-x86_64` |
-   | Linux | `…-installer-linux-x86_64` |
+   | Linux (x86-64 with glibc; built on Ubuntu 22.04) | `…-installer-linux-x86_64` |
 
 2. On Linux, install Ledger's udev rules once, before plugging the device in (replug it if it was already
    connected): `wget -q -O - https://raw.githubusercontent.com/LedgerHQ/udev-rules/master/add_udev_rules.sh | sudo bash`.
@@ -72,7 +72,10 @@ maintainer re-runs a failed job, a release can be listed without them. Re-runnin
 freezes new executables from the app binaries of that run. Re-running only *Publish installers* uploads
 again the executables the run already built, with their checksums and attestations. It deletes each file
 of the release before uploading its replacement, so a failure midway can leave an installer missing or
-`SHA256SUMS` out of step: re-run the job until it succeeds. The run's artifacts hold the files.
+`SHA256SUMS` out of step: re-run the job until it succeeds. The run's artifacts hold the files. The
+job uploads the installers it finds among them and does not count them: if one of the four has
+been deleted from the run, re-run *Build installer* for it first. Attaching installers after the
+release exists needs a repository whose releases are not immutable.
 
 ### Checking the download (optional)
 
@@ -104,7 +107,9 @@ executables, then publishes them with a `SHA256SUMS` file and build provenance a
 | Manual run (*Actions* → *Build the sideload installer* → *Run workflow*, pick a branch whose name is printable ASCII, at most 248 characters) | A new pre-release tagged `build-<branch>-<run number>-<attempt>` |
 
 Pushing a release tag (`1.2.3`) starts `release.yml`. It publishes the release and builds the installers
-only if the tag equals the `version` in `Cargo.toml` at the tagged commit. Otherwise its version job
+only if the tag equals the `version` in `Cargo.toml` at the tagged commit (written
+`version = "x.y.z"`, in double quotes at the start of a line, which is the form Ledger's own check
+reads). Otherwise its version job
 fails, nothing is published and the installer job is skipped, on every re-run: set the version, then tag
 the commit that has it. The release workflow also refuses to publish if a branch has the same name as
 the tag, or if the tag does not point at the commit the workflow runs on. Nothing is built on branch
@@ -118,7 +123,10 @@ The tag is created first, at the commit that was built, and the run stops if tha
 may refuse the workflow's token a tag or a release at a commit that changes workflow files relative to
 the default branch: a run on such a branch then builds its installers and fails to publish them. Nothing
 removes a development pre-release: delete an old one and its tag on the Releases page, or with
-`gh release delete <tag> --cleanup-tag`.
+`gh release delete <tag> --cleanup-tag`. A run cancelled between the two steps leaves a tag with no
+release, which `gh api -X DELETE repos/<owner>/<repo>/git/refs/tags/<tag>` removes. The tag is longer
+than the branch's name by its prefix and numbers: keep a branch that is built this way under 240
+characters, since some systems cannot fetch a tag of more than 255.
 
 ### Running it locally
 
@@ -148,11 +156,11 @@ The manifest names each device as its ELF does, with its target ID, and its scri
 | Apex P | `apex_p` | `0x33400004` | `apex_p.apdu` |
 
 `nanosplus` is cargo's name for the Nano S Plus target, and `nanosp` is Ragger's. A build with another
-name and target ID pair is refused, as are two builds for one target. A manifest over 1 MiB, the most
-the installer reads, is refused too.
+name and target ID pair is refused, as are two builds for one target. A manifest over 1 MiB, the largest
+the installer accepts, is refused too.
 
 Both tools print the manifest's texts, so both refuse one that is not in its plain form: the app version
-is three numbers from 0 to 255 joined by dots; an API level is 1 to 4 digits; an SDK version is 1 to 64
+is three numbers from 0 to 255 joined by dots, written without leading zeros; an API level is 1 to 4 digits; an SDK version is 1 to 64
 printable ASCII characters; the source ref is 1 to 255 printable ASCII characters; the commit is empty
 or 40 lowercase hexadecimal characters; a target ID is 8 lowercase hexadecimal digits, with or without
 `0x`. A branch whose name holds other characters cannot be bundled under that name.
@@ -247,7 +255,8 @@ pyinstaller --onefile --name installer --add-data "$PWD/build/sideload/bundle:bu
 
 ### Limitations
 
-- The executables are not code-signed, so Windows SmartScreen and macOS Gatekeeper warn users before
-  running them. Signing them needs an Apple Developer ID and a Windows code-signing certificate.
+- The executables carry no publisher's signature, so Windows SmartScreen and macOS Gatekeeper warn
+  users before running them. The macOS ones have only the ad-hoc signature PyInstaller adds, and are
+  not notarized. Signing them needs an Apple Developer ID and a Windows code-signing certificate.
 - An installer only works with the device OS versions its SDK targets. If the device reports an
   incompatible OS, users must update it with Ledger Live and use a newer release.

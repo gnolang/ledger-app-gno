@@ -11,9 +11,9 @@ set -euo pipefail
 
 target="${1:?usage: run.sh <fuzz_parser|fuzz_der|fuzz_source> [seconds]}"
 seconds="${2:-60}"
-# libFuzzer takes 0 for "no limit".
-if ! [[ "${seconds}" =~ ^[1-9][0-9]*$ ]]; then
-  echo "seconds must be a positive number, not '${seconds}'" >&2
+# libFuzzer takes 0 for "no limit", and reads the number into 32 bits.
+if ! [[ "${seconds}" =~ ^[1-9][0-9]{0,9}$ ]] || (( seconds > 2147483647 )); then
+  echo "seconds must be a number from 1 to 2147483647, not '${seconds}'" >&2
   exit 1
 fi
 toolchain="${FUZZ_TOOLCHAIN:-nightly}"

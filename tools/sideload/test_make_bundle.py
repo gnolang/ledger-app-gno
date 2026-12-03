@@ -501,7 +501,7 @@ class MakeBundleTest(unittest.TestCase):
 
     def test_metadata_that_is_not_plain_text_is_refused(self) -> None:
         cases = {
-            "app_version is not three numbers from 0 to 255 joined by dots": [
+            "app_version is not three numbers from 0 to 255 joined by dots, without leading zeros": [
                 ("app_version", value) for value in ("1.0", "1.0.0.0", "1.0.256", "01.0.0", "1.0.0\n  Flex", "1.0.x", "")
             ],
             "api_level is not 1 to 4 decimal digits": [("api_level", value) for value in ("", "25\n", "2 5", "12345", "v25")],

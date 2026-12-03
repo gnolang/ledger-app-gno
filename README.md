@@ -98,7 +98,7 @@ a nightly toolchain installed under the name `nightly`, or named in `FUZZ_TOOLCH
 `FUZZ_TOOLCHAIN=nightly-2026-09-15`):
 
 ```shell
-./fuzz/run.sh fuzz_parser 300        # target, then seconds (60 if left out); also fuzz_der, fuzz_source
+./fuzz/run.sh fuzz_parser 300        # target, then seconds (1 to 2147483647, 60 if left out); also fuzz_der, fuzz_source
 ```
 
 The script builds from a copy outside the repository, because `.cargo/config.toml` configures the
@@ -177,9 +177,12 @@ binaries and load the app without git, Docker or Python, on the same four device
   binaries published are a second build of that commit by Ledger's release workflow, not the
   files the tests ran: each build pulls the builder image and the latest `ledger_device_sdk`
   again, so either can differ between the two. Before pushing a tag, check that it equals the
-  `version` of `Cargo.toml` at that commit: the release workflow publishes nothing otherwise,
+  `version` of `Cargo.toml` at that commit, written `version = "x.y.z"` in double quotes at the
+  start of a line, the only form Ledger's workflow reads: the release workflow publishes nothing otherwise,
   and rerunning it does not help. It also refuses to publish while a branch has the same name as
-  the tag, since Ledger's release workflow would build that branch.
+  the tag, since Ledger's release workflow would build that branch. That workflow checks out the
+  tag by its name, so a branch created or a tag moved while it runs can still be what it builds
+  and publishes: the check made after it only keeps the installers from being attached.
 - The version has three numbers from 0 to 255, as `GET_VERSION` reports one byte for each.
 
 ## Continuous Integration

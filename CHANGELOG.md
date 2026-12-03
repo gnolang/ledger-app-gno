@@ -64,14 +64,15 @@ three numbers from 0 to 255 and no suffix, since `GET_VERSION` reports one byte 
   deployment, and the one an `m_call`, `m_enable_pkg` or `m_reject_pkg` names, is at most 256
   bytes and under a domain a chain can have; an approval or a rejection names a path a
   deployment can have. The file names and bodies of a transaction's packages are at most
-  8,257,536 decoded bytes, the largest encoded transaction a gno chain can be set to take;
+  8,257,536 decoded bytes, the largest encoded transaction a gno chain's mempool can be set to admit;
   those bytes are a lower bound on the size of the transaction that carries them.
-- A signing session closes on any command the app refuses and on any other instruction. The one
-  exception is the busy answer during "Show address", which processes nothing and leaves a
-  session as it is. A chunk is at most 255 bytes.
+- A signing session closes on any command the app refuses and on any other app instruction. The
+  one exception is the busy answer during "Show address", which processes nothing and leaves a
+  session as it is. What the SDK answers on its own, a BOLOS request for the app's name included,
+  leaves it open too (`docs/APDU.md`, "When a session closes"). A chunk is at most 255 bytes.
 - A sign-data document is signed only in gno's exact form: fixed zero account number, sequence and
   gas, no fee, an empty memo, an origin in the spelling gno accepts, a name for purpose, and text
-  without control characters other than the line feed. It is never accepted alongside a
+  without control characters other than the line feed, and without U+2028 or U+2029. It is never accepted alongside a
   transaction message.
 - The app exits if it cannot deliver its reply to a command, rather than go on in a state the
   host cannot know.

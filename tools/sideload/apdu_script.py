@@ -63,7 +63,10 @@ SEGMENTS = re.compile(rb"(\x05\x06+\x07\x08)+")
 # What the manifest's other texts must look like. Both tools print them, so none may hold a control
 # character or a line break.
 FIELD_FORMS = {
-    "app_version": (re.compile(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){2}"), "three numbers from 0 to 255 joined by dots"),
+    "app_version": (
+        re.compile(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){2}"),
+        "three numbers from 0 to 255 joined by dots, without leading zeros",
+    ),
     "api_level": (re.compile(r"[0-9]{1,4}"), "1 to 4 decimal digits"),
     "sdk_version": (re.compile(r"[\x20-\x7e]{1,64}"), "1 to 64 printable ASCII characters"),
     "ref": (re.compile(r"[\x20-\x7e]{1,255}"), "1 to 255 printable ASCII characters"),

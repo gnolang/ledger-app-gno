@@ -129,7 +129,7 @@ A transaction holds 1 to 8 messages (the 8 is the device's limit).
 
 The device aims to sign only what a chain could execute as shown. Short of the chain's state it
 cannot be sure: a one-gas transaction and a package of exactly the size limit pass its checks
-and are refused when submitted to any running chain. Beyond the exact bytes, it applies
+and are refused when submitted to any running chain through its mempool. Beyond the exact bytes, it applies
 the checks gno makes on a message without chain state and without parsing a package's source
 or its module file
 (`src/tx/rules.rs`):
