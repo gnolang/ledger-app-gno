@@ -30,7 +30,7 @@ regenerating the vectors and updating this file together.
   for confirmation (`P1 = 0x01`). Only the confirmed mode tells a host that the user saw the
   address.
 - "Show address" on the home screen lets the user check an address without a host: they type an
-  account, then an index, on two keypads, and the device shows the address and path for
+  account, then an index, on two keypads, and the device shows, under "Verify Gno.land address", the address and path for
   `m/44'/118'/account'/0/index`, then "Address verified" or "Address verification cancelled" for
   the user's choice, and returns home. Back on the index keypad returns to the account keypad, and
   back on the account keypad to the home screen. The keypad itself takes no more than seven
@@ -141,7 +141,7 @@ or its module file
   parameters: a gas limit above zero, and a
   path of at most 256 bytes for a deployment and for the package an `m_call`, an `m_enable_pkg`
   or an `m_reject_pkg` names (the path in a session's call entry is not limited this way);
-- one bound on what can be submitted at all: packages whose files, decoded, are no larger than
+- one bound on what a mempool can admit: packages whose files, decoded, are no larger than
   the largest transaction a chain's mempool can be set to admit;
 - tm2's `MemPackage.ValidateBasic`, and of the GnoVM's `ValidateMemPackageAny` the rules about a
   package's name, path and file names;
@@ -526,8 +526,9 @@ The payload is not bounded by the device's memory. What is bounded, in `src/tx/m
 has to be kept for the review:
 
 - 512 decoded bytes per string value (`TX_TOO_LARGE` beyond). File names are limited to 256
-  bytes, as gno limits them. File bodies are streamed: each chunk goes to the payload's hash,
-  the file's hash and the source scanner, and is counted, never kept. Only a module file's size
+  bytes, as gno limits them. File bodies are streamed: each chunk of the payload goes to the payload's hash as it
+  came, and the bytes of a body it decodes to go to the file's hash and the source scanner, and
+  are counted, never kept. Only a module file's size
   is limited (4096 bytes).
 - 8,257,536 decoded bytes of file names and bodies over all the packages of a transaction
   (`TX_TOO_LARGE` at the byte beyond). This is `MaxBlockDataBytesLimit` less
@@ -535,7 +536,8 @@ has to be kept for the review:
   mempool admits, which holds these bytes as they are. Packages over it could never be submitted
   to a chain through its mempool (a block's own size limit is checked for the block, not for
   each transaction);
-  packages just under it are still too large once the rest of the transaction is counted. The
+  packages under it by less than the rest of the encoded transaction takes are still too large,
+  since the mempool measures the whole transaction. The
   sign bytes can be several times longer, where JSON escapes the source, and stay far below any
   length the device's SHA-256 could not hash.
 - 3072 bytes of review. Each field costs its label, its value as displayed (escapes included)

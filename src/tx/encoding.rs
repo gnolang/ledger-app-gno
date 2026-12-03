@@ -272,7 +272,7 @@ pub fn parse_coin(coin: &[u8]) -> Result<(u64, &[u8]), Error> {
     Ok((amount, &coin[split..]))
 }
 
-/// Renders a tm2 coins string (`"1000ugnot,5foo"`, or `""`) for display.
+/// Renders a tm2 coins string (`"5foo,1000ugnot"`, or `""`) for display.
 ///
 /// Accepts only what tm2's `Coins.IsValid` accepts: positive amounts and
 /// strictly ascending denoms, hence no duplicates. Returns `None` for the

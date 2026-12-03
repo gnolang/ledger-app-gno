@@ -96,12 +96,13 @@ fn hostile_payloads_are_refused_within_bounded_memory() {
     let (signer, addpkg) = vector("addpkg");
     let start = addpkg.find("\"files\":[").unwrap() + "\"files\":[".len();
     let end = addpkg.find("],\"name\":\"hello\"").unwrap();
+    const LONGEST: usize = 256;
     let files: Vec<String> = (0..64)
         .map(|i| {
-            format!(
-                "{{\"body\":\"package hello\\n\",\"name\":\"{}f{i:02}.gno\"}}",
-                "a".repeat(240)
-            )
+            let suffix = format!("f{i:02}.gno");
+            let name = format!("{}{suffix}", "a".repeat(LONGEST - suffix.len()));
+            assert_eq!(name.len(), LONGEST);
+            format!("{{\"body\":\"package hello\\n\",\"name\":\"{name}\"}}")
         })
         .collect();
     let doc = format!("{}{}{}", &addpkg[..start], files.join(","), &addpkg[end..]);

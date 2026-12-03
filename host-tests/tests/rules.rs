@@ -905,7 +905,8 @@ fn a_package_has_the_module_file_gno_reads() {
         assert!(with_files(&v, "run", names).is_ok(), "{names:?}");
     }
 
-    // Either module file is at most 4096 bytes, in both messages.
+    // `gnomod.toml` is at most 4096 bytes in both messages, and so is a
+    // script's `gno.mod` when it has no `gnomod.toml`.
     let limit = rules::MAX_MODULE_LEN as usize;
     assert_eq!(limit, 4096);
     for (name, module) in [("addpkg", MODULE), ("run", MODULE), ("run", "gno.mod")] {

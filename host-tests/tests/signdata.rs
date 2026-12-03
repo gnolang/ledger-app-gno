@@ -397,6 +397,8 @@ fn origin_is_written_as_a_browser_writes_it() {
     // The same lists as gno's TestSignDataPayload_Origin.
     let longest = format!("https://{}", "a".repeat(63) + &".a".repeat(90) + ".land");
     assert_eq!(longest.len(), 256);
+    let one_too_long = format!("{longest}s");
+    assert_eq!(one_too_long.len(), 257);
     for valid in [
         "https://gno.land",
         "https://xn--bcher-kva.example",
@@ -482,6 +484,10 @@ fn origin_is_written_as_a_browser_writes_it() {
         "https://[1::3:4:5:6:7:8]",
         "https://[1:2:3:4:5:6:7]",
         "https://[1:2:3:4:5:6:7:8:9]",
+        "https://[1:2:3:4:5:6:7:8::]",
+        "https://[::1:2:3:4:5:6:7:8]",
+        "https://[1:2:3:4::5:6:7:8]",
+        &one_too_long,
         "https://[1::2::3]",
         "https://[:1]",
         "https://[1:]",

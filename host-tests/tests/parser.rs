@@ -517,22 +517,32 @@ fn package_messages_are_blind_with_fingerprint() {
     );
 }
 
-/// The fields of a run's review from its send up to the transaction's own.
+/// The fields of a run's review from its send to its deposit cap, the
+/// last of the message's own.
 fn run_amounts(address: &str, doc: &str) -> Vec<(String, String)> {
     let f = transaction_fields(&parse(address, doc).unwrap());
     let start = f.iter().position(|(n, _)| n == "Send to self").unwrap();
-    let end = f.iter().position(|(n, _)| n == "Fee").unwrap();
-    f[start..end].to_vec()
+    let end = f.iter().position(|(n, _)| n == "Max deposit").unwrap();
+    f[start..=end].to_vec()
 }
 
 #[test]
 fn run_shows_what_the_script_may_send() {
     let v = vectors();
-    // amino leaves an empty cap out, and the chain then refuses every send.
-    let uncapped = case(&v, "run");
-    assert!(!uncapped.contains("max_send"));
+    // amino leaves an empty cap out, and a running chain then lets the
+    // script send none of the caller's coins.
+    let without_max_send = case(&v, "run");
+    assert!(!without_max_send.contains("max_send"));
+    // A memo is the transaction's and no amount of the run.
+    let with_memo = without_max_send.replacen(r#""memo":"""#, r#""memo":"note""#, 1);
+    assert_ne!(with_memo, without_max_send);
     assert_eq!(
-        run_amounts(&v.address, &uncapped),
+        run_amounts(&v.address, &with_memo),
+        run_amounts(&v.address, &without_max_send)
+    );
+    assert!(!package_fields(&v.address, &with_memo).is_empty());
+    assert_eq!(
+        run_amounts(&v.address, &without_max_send),
         pairs(&[
             ("Send to self", "1 GNOT"),
             ("Max send", "None (cannot send your coins)"),
@@ -600,10 +610,14 @@ fn fingerprints_match_the_host_command() {
     assert!(packages > 0);
 }
 
-/// The package fields of a single-message review, between the type and `Send`.
+/// The package fields of a single-message review, between the type and
+/// the send, which a deployment labels `Send` and a script `Send to self`.
 fn package_fields(address: &str, doc: &str) -> Vec<(String, String)> {
     let f = transaction_fields(&parse(address, doc).unwrap());
-    let end = f.iter().position(|(n, _)| n == "Send").unwrap();
+    let end = f
+        .iter()
+        .position(|(n, _)| n == "Send" || n == "Send to self")
+        .unwrap();
     f[1..end].to_vec()
 }
 
@@ -836,6 +850,30 @@ fn source_scanner_resists_evasion() {
     }
     let (_, addrs) = highlights(&v, &format!("package tipjar\\nvar \u{e9}{found} = 1\\n"));
     assert_eq!(addrs, vec![treasurer.to_string(), me.clone()]);
+    // Whatever the bytes of the letter: U+0100 ends in the lowest of them.
+    for letter in ['\u{100}', '\u{7ff}', '\u{4e00}', '\u{10000}'] {
+        let (_, addrs) = highlights(&v, &format!("package tipjar\\nvar {letter}{found} = 1\\n"));
+        assert_eq!(addrs, vec![treasurer.to_string(), me.clone()], "{letter:?}");
+    }
+    // A comment ends at `*/` and nowhere else.
+    for comment in [
+        format!("/* a/ {found} */"),
+        format!("/* * {found} */"),
+        format!("/* ** / {found} */"),
+        format!("/* /* {found} */"),
+        format!("/*/ {found} */"),
+        format!("// {found}"),
+    ] {
+        let (_, addrs) = highlights(&v, &format!("package tipjar\\n{comment}\\n"));
+        assert_eq!(addrs, vec![treasurer.to_string(), me.clone()], "{comment}");
+    }
+    for after in ["/**/", "/***/", "/* a */", "/* a **/"] {
+        let (_, addrs) = highlights(
+            &v,
+            &format!("package tipjar\\n{after} var x = `{found}`\\n"),
+        );
+        assert_eq!(addrs[0], found, "{after}");
+    }
 
     // An escape in a string is one character, whose digits are not part of
     // the address beside it.

@@ -68,7 +68,9 @@ computation failing.
 
 With `P1 = 0x00` the key and the address are returned at once, with nothing
 shown: the host has no proof the user saw them. With `P1 = 0x01` the address is
-shown first and `DENY` is returned if the user rejects it; only this mode lets
+shown first, under the title "Verify Gno.land address" and alone (the
+device's own "Show address" uses the same title and adds the path), and
+`DENY` is returned if the user rejects it; only this mode lets
 a host say the user verified an address.
 
 ### SIGN_TX
@@ -107,8 +109,9 @@ bodies of all the packages of a transaction are at most 8,257,536 bytes
 together, counted decoded, and every other value is short. The number is
 8 MiB less 128 KiB, the largest encoded transaction a gno chain's mempool can
 be set to admit. An encoded transaction holds these bytes as they are, so this is a lower
-bound on its size, not its size: packages just under the limit are still refused by
-any chain's mempool once the rest of the transaction is counted, and the sign bytes can
+bound on its size, not its size: a mempool compares the whole encoded transaction with its limit, so
+packages close enough under the device's bound are still refused once the
+rest of the transaction is counted, and the sign bytes can
 be several times longer where JSON escapes them. The byte of a name or a body
 that passes the limit returns `TX_TOO_LARGE`.
 
@@ -326,7 +329,8 @@ it closes, and one of 513 bytes `TX_TOO_LARGE`, at its 513th byte.
 
 #### Transactions
 
-The review's first two fields are the sign doc's sequence and the signing
+The review opens on "Review transaction to sign on Gno.land" and ends on
+"Sign transaction on Gno.land?". Its first two fields are the sign doc's sequence and the signing
 account's `g1` address, since the host chooses the derivation path. The
 messages follow, then the memo if there is one, the fee, the gas limit and the
 chain ID. A transaction pays a fee: one with `"amount":[]` is refused. gno
@@ -444,8 +448,9 @@ path that is empty, or holds a double quote, a backslash or anything but
 printable ASCII, is printed as a quoted string.
 
 A matching fingerprint establishes the files' names, order and contents, and
-nothing else. The signer, the package's path, the coins sent, the fee and
-every other message are for the user to check on the device. The tool does
+nothing else. The signer, the package's path (a deployment's as submitted; a script's
+reads "(assigned by chain)" whichever way it was written), the coins sent,
+the fee and every other message are for the user to check on the device. The tool does
 not apply the device's other checks either, so it prints a fingerprint for a
 payload the device would refuse.
 
