@@ -14,7 +14,8 @@ use super::Error;
 /// `tm2/pkg/std/memfile.go`: `fileNameLimit`, `pkgNameLimit`, `PkgPathLimit`.
 pub const MAX_NAME_LEN: usize = 256;
 /// `tm2/pkg/bft/types/params.go`: `MaxBlockDataBytesLimit` less
-/// `MaxBlockOverheadBytes`, the most a chain can set as a transaction's size.
+/// `MaxBlockOverheadBytes`, the most a chain can set as the size of a
+/// transaction its mempool admits.
 pub const MAX_TX_LEN: u64 = (8 << 20) - (128 << 10);
 /// `tm2/pkg/std/coin.go`: `MaxDenomLength`.
 pub const MAX_DENOM_LEN: usize = 274;

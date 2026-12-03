@@ -2,7 +2,10 @@
 
 All of the app's commands use `CLA = 0xE0`. Responses end with a two-byte status word; data
 precedes it where listed. Integers are big-endian. A host sends short APDUs,
-whose data field is at most 255 bytes. The SDK also decodes a well-formed
+whose data field is at most 255 bytes, without an `Le` byte: after the four
+header bytes comes nothing, or a length and exactly that many bytes of data. A
+trailing `Le` is read as a length that disagrees with the data, and the frame
+is refused with `WRONG_APDU_LENGTH`. The SDK also decodes a well-formed
 extended-length APDU, which gains nothing: no command takes more than 255
 bytes of data.
 
@@ -55,6 +58,10 @@ pubkey length (1) = 33 | compressed secp256k1 public key (33)
 address length (1) = 40 | bech32 address, ASCII, e.g. g1... (40)
 ```
 
+Either mode derives the key first: a derivation the system refuses, or a
+hash that fails, ends the app without an answer (see "When a session
+closes"), and `KEY_DERIVE_FAIL` is the public key's computation failing.
+
 With `P1 = 0x00` the key and the address are returned at once, with nothing
 shown: the host has no proof the user saw them. With `P1 = 0x01` the address is
 shown first and `DENY` is returned if the user rejects it; only this mode lets
@@ -94,10 +101,10 @@ cannot know, and recovers as "When a session closes" describes.
 What the device keeps is bounded, and so is the payload: the file names and
 bodies of all the packages of a transaction are at most 8,257,536 bytes
 together, counted decoded, and every other value is short. The number is
-8 MiB less 128 KiB, the largest encoded transaction a gno chain can be set to
-take. An encoded transaction holds these bytes as they are, so this is a lower
-bound on its size, not its size: packages just under the limit are refused by
-any chain once the rest of the transaction is counted, and the sign bytes can
+8 MiB less 128 KiB, the largest encoded transaction a gno chain's mempool can
+be set to admit. An encoded transaction holds these bytes as they are, so this is a lower
+bound on its size, not its size: packages just under the limit are still refused by
+any chain's mempool once the rest of the transaction is counted, and the sign bytes can
 be several times longer where JSON escapes them. The byte of a name or a body
 that passes the limit returns `TX_TOO_LARGE`.
 
@@ -170,7 +177,11 @@ What a host does after an answer other than `OK` depends on who answered:
   length and the name, the version's length and the version, then `01` and a
   byte of flags. The host requires the status `0x9000`, then compares the name
   it decodes with `Gno.land`: a reply cut short by an error can hold the name
-  too.
+  too. If it was the last chunk whose fate is unknown, the review may be on
+  screen: the app is running, the new path is answered `0x6901`, and
+  approving that review signs the first payload. A host that means to start
+  again has the user reject the review, takes the reply to the last chunk if
+  it comes, and waits for the home screen before it sends the path.
 
 The app exits if it cannot deliver its reply to a command it accepted, or its
 busy answer during "Show address". The answers the SDK gives on its own (busy

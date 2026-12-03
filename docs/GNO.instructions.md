@@ -36,7 +36,9 @@ regenerating the vectors and updating this file together.
   back on the account keypad to the home screen. The keypad itself takes no more than seven
   digits and validates none: an eighth is ignored. Should NBGL ever hand over anything else, the
   flow ends on "Invalid account" or "Invalid address index", and a public key that cannot be computed on "Could
-  not derive the address"; each returns home without showing an address. None is a host
+  not derive the address"; each returns home without showing an address. A derivation the
+  system refuses, or a hash that fails, ends the app instead (as `docs/APDU.md` describes for a
+  host's commands): the user opens it again and types the account and the index anew. None is a host
   status. Each
   keypad takes 1 to 7 digits (up to 9,999,999), because Nano's NBGL keypad keeps the entry in
   8 bytes and displays it as a C string. Larger numbers remain reachable over `GET_PUBLIC_KEY`.
@@ -126,7 +128,7 @@ A transaction holds 1 to 8 messages (the 8 is the device's limit).
 
 The device aims to sign only what a chain could execute as shown. Short of the chain's state it
 cannot be sure: a one-gas transaction and a package of exactly the size limit pass its checks
-and fail when delivered to any running chain. Beyond the exact bytes, it applies
+and are refused when submitted to any running chain. Beyond the exact bytes, it applies
 the checks gno makes on a message without chain state and without parsing a package's source
 or its module file
 (`src/tx/rules.rs`):
@@ -138,8 +140,8 @@ or its module file
   parameters: a gas limit above zero; a
   path of at most 256 bytes for a deployment and for the package an `m_call`, an `m_enable_pkg`
   or an `m_reject_pkg` names (the path in a session's call entry is not limited this way); and
-  packages whose files, decoded, are no larger than the largest transaction a chain can be set
-  to take;
+  packages whose files, decoded, are no larger than the largest transaction a chain's mempool
+  can be set to admit;
 - tm2's `MemPackage.ValidateBasic`, and of the GnoVM's `ValidateMemPackageAny` the rules about a
   package's name, path and file names;
 - the VM keeper's checks of a deployment's path, files and coins;
@@ -228,7 +230,8 @@ still be refused by the chain for those reasons.
 
 - **Key.** `session_key` is a `/tm.PubKeySecp256k1` of 33 bytes starting `02` or `03`, in standard
   base64, in `m_create_session` and `m_revoke_session` alike. It is shown as its `g1` address.
-  gno also takes other key types, such as Ed25519: the device refuses them. Like gno, the device
+  gno also takes other key types, such as Ed25519, and for this type any 33 bytes: the device
+  refuses the other types and a first byte other than `02` or `03`, which no compressed key has. Like gno, the device
   does not check that the bytes are a point of the curve. It refuses the account's own key in both messages. gno
   refuses to create a session whose key's address is an existing account's, and the signer's
   account exists, so no such session can be created or be there to revoke.
@@ -522,9 +525,10 @@ has to be kept for the review:
   is limited (4096 bytes).
 - 8,257,536 decoded bytes of file names and bodies over all the packages of a transaction
   (`TX_TOO_LARGE` at the byte beyond). This is `MaxBlockDataBytesLimit` less
-  `MaxBlockOverheadBytes`, the most a chain can set as the size of a whole encoded transaction,
-  which holds these bytes as they are. Packages over it could never be included; packages just
-  under it are still too large for a chain once the rest of the transaction is counted. The
+  `MaxBlockOverheadBytes`, the most a chain can set as the size of an encoded transaction its
+  mempool admits, which holds these bytes as they are. Packages over it could never be submitted
+  to a chain (a block's own size limit is checked for the block, not for each transaction);
+  packages just under it are still too large once the rest of the transaction is counted. The
   sign bytes can be several times longer, where JSON escapes the source, and stay far below any
   length the device's SHA-256 could not hash.
 - 3072 bytes of review. Each field costs its label, its value as displayed (escapes included)
@@ -545,9 +549,10 @@ chain ID and the package's file names, imports and addresses. A hostile payload 
 address the device derives, the fingerprint, a warning) is rendered first and charged as it is
 added. The source scanner holds one file's findings, at most 16 imports and 8
 addresses, until that file's name arrives and they are charged. Before the charge a value sits
-only in bounded scratch space: one string of at most 512 bytes, and the scanner's own, which
-is that one file's findings, an import path being read (129 bytes at most) and a word of 41
-bytes. Long values stay fully
+only in bounded scratch space, of fixed sizes: among it one string of at most 512 bytes, the
+scanner's own (that one file's findings, an import path being read of 129 bytes at most, and a
+word of 41 bytes), two copies of a file name of at most 256 bytes, and the canonical form of an
+IPv6 origin. Long values stay fully
 reviewable: Nano devices page through them, and Stax/Flex/Apex open them in full with "More".
 
 The review limits come from Nano X. NBGL copies the review again (C strings plus per-field

@@ -719,7 +719,7 @@ impl<H: Hashes> Parser<H> {
     }
 
     /// Counts bytes a package adds to its transaction, and refuses the
-    /// payload once no chain could take a transaction that large.
+    /// payload once no chain's mempool could admit a transaction that large.
     fn count_package_bytes(&mut self, len: usize) -> Result<(), Error> {
         self.package_bytes = self
             .package_bytes
