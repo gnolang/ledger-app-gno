@@ -222,7 +222,7 @@ empty directory, and not a symbolic link; otherwise the bundler refuses to run. 
 old bundle first or give another directory. The path is used as given, so `link/../bundle` names what
 the filesystem resolves it to. An absent directory is created; an existing empty one is kept as it is,
 with its permissions. The bundler opens the directory once and creates each file in it, under a name
-that must not exist yet, with mode 0644 less the umask. The files stay in that directory
+that must not exist yet, with mode 0600 less the umask. The files stay in that directory
 even if its path is changed meanwhile; in that case the bundler exits with an error saying that the
 bundle was written but its directory is no longer at that path.
 

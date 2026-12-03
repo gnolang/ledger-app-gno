@@ -107,7 +107,7 @@ def write_bundle(out_dir: Path, files: dict[str, bytes]) -> None:
         name = ""
         try:
             for name, content in files.items():
-                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd)
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
                 with os.fdopen(fd, "wb") as f:
                     f.write(content)
         except BaseException as e:

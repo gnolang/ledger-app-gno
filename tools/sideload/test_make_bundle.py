@@ -2,6 +2,7 @@
 
 import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -10,16 +11,14 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock as mock
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-try:
-    import elftools  # noqa: F401
-except ModuleNotFoundError:
+if importlib.util.find_spec("elftools") is None:
     # The tests replace the ELF reader, so stand-ins for pyelftools are enough to import the module.
     exceptions = types.ModuleType("elftools.common.exceptions")
     exceptions.ELFError = Exception  # type: ignore[attr-defined]
@@ -340,13 +339,14 @@ class MakeBundleTest(unittest.TestCase):
             self.assert_refused(LOCAL, "needs Linux or macOS")
         self.assertFalse(self.out_dir.exists())
 
-    def test_written_files_have_mode_0644_less_the_umask(self) -> None:
+    def test_written_files_have_mode_0600_less_the_umask(self) -> None:
         previous_umask = os.umask(0)
         self.addCleanup(os.umask, previous_umask)
-        for umask, mode in ((0, 0o644), (0o077, 0o600), (0o027, 0o640)):
+        for umask, mode in ((0, 0o600), (0o077, 0o600), (0o277, 0o400)):
             with self.subTest(umask=oct(umask)):
                 self.setUp()
                 add_build(self.target_dir, "stax", "stax", "0x33200004")
+                self.out_dir.mkdir(parents=True)
                 os.umask(umask)
                 self.bundle(LOCAL)
                 modes = {path.name: path.stat().st_mode & 0o777 for path in self.out_dir.iterdir()}
@@ -401,7 +401,7 @@ class MakeBundleTest(unittest.TestCase):
         self.assertEqual([app["device"] for app in self.bundle_reading_sections(LOCAL)["apps"]], ["stax"])
 
     def test_elf_section_that_is_not_text_or_too_large_is_refused(self) -> None:
-        stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
+        add_build(self.target_dir, "stax", "stax", "0x33200004")
         self.assertEqual(self.bundle_reading_sections(LOCAL)["apps"][0]["sdk_version"], "1.0.0")
 
         for name in ("target", "sdk_version"):

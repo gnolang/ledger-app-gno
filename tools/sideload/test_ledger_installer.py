@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -11,15 +12,13 @@ import tempfile
 import threading
 import types
 import unittest
+import unittest.mock as mock
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-try:
-    import ledgerblue  # noqa: F401
-except ModuleNotFoundError:
+if importlib.util.find_spec("ledgerblue") is None:
     # The tests replace the device, so stand-ins for ledgerblue are enough to import the module.
     stand_ins = {
         "ledgerblue.comm": ("get_possible_error_cause", "getDongle"),
