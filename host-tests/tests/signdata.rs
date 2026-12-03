@@ -224,6 +224,12 @@ fn the_message_has_exactly_its_shape() {
         Error::InvalidCoins,
     );
     expect_err(r#""type":"sign/MsgSignData","#, "", Error::UnknownKey);
+    // Nor does a proof's message take a transaction's tag after its own.
+    expect_err(
+        r#""type":"sign/MsgSignData","#,
+        r#""type":"sign/MsgSignData","@type":"/bank.MsgSend","#,
+        Error::UnknownKey,
+    );
     expect_err(
         r#"{"type":"sign/MsgSignData","value":{"#,
         r#"{"value":{"type":"sign/MsgSignData","#,

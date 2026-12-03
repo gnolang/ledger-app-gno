@@ -84,7 +84,7 @@ bytes, which only an extended-length APDU can carry, returns
 `WRONG_APDU_LENGTH` and closes the session when it reaches the app, which a
 chunk of up to 265 bytes does. A longer one does not fit the SDK's receive
 buffer and is refused there: the host treats it as a chunk whose arrival it
-cannot know, and starts again at step 1.
+cannot know, and recovers as "When a session closes" describes.
 
 What the device keeps is bounded, and so is the payload: the file names and
 bodies of all the packages of a transaction are at most 8,257,536 bytes
@@ -129,8 +129,9 @@ What a host does after an answer other than `OK` depends on who answered:
   session goes on where it was. A frame the SDK refuses on its own, such as
   one shorter than four bytes or whose length byte disagrees with its data, is
   answered `WRONG_APDU_LENGTH` without reaching the app, or `0x6901` while
-  another command waits for its reply (a malformed `B0 01` still gets
-  `WRONG_APDU_LENGTH` then). A locked device answers every command `0x5515`,
+  another command waits for its reply (a malformed `B0 01` that has its four
+  header bytes still gets `WRONG_APDU_LENGTH` then; one cut short of them gets
+  `0x6901`). A locked device answers every command `0x5515`,
   BOLOS commands included. None of these closes the session.
 - **A BOLOS command (CLA `0xB0`).** The SDK answers these before the app sees
   them. Asking for the app's name and version (`B0 01`) leaves a session as it
@@ -144,7 +145,10 @@ What a host does after an answer other than `OK` depends on who answered:
   the session with it: after the app is opened again the host starts at
   step 1.
 - **The host does not know whether a chunk arrived.** It starts again at
-  step 1. Resending the chunk could feed the same bytes twice.
+  step 1. Resending the chunk could feed the same bytes twice. The app may
+  also have stopped, since the SDK panics when the system fails to hand it a
+  command: the host first checks that Gno.land is the running app (`B0 01`),
+  has it opened again if it is not, and then sends the path.
 
 The app exits if it cannot deliver its reply to a command it accepted, or its
 busy answer during "Show address". The answers the SDK gives on its own (busy
@@ -156,9 +160,12 @@ The app also exits if the device's own hashing fails, which the app cannot go
 on from. The SDK's panic handler then tries to answer `0xE000` before exiting:
 a host that receives it for one of the app's commands reopens the app and
 starts again at step 1. (The BOLOS request `B0 01` can answer `0xE000` too,
-when the system reports an over-long name or version; the app then goes on.) A failed
-key derivation is different: it returns `KEY_DERIVE_FAIL`, and the app stays
-open.
+when the system reports a name or a version of more than 32 bytes; the app
+then goes on.) Deriving
+a key has two steps. The system derives the private key through a call the SDK
+gives no error return for: should the system refuse it, the app cannot answer
+and stops like this. Computing the public key from it can fail with an error,
+which returns `KEY_DERIVE_FAIL` and leaves the app open.
 
 #### What is refused, and with which status
 
@@ -193,11 +200,19 @@ that of the first check to fail, not of the first invalid byte:
   closes. A transaction with a 51-byte chain ID and a 600-byte memo therefore
   returns `TX_TOO_LARGE`, for the memo.
 - A file is checked when its name closes, after its body: the name, its order,
-  what the file adds to the review, the length of its imports and, for a
-  `gnomod.toml`, its size. A deployment's `gno.mod` is refused there too.
+  the length of its imports and, for a `gnomod.toml`, its size. A deployment's
+  `gno.mod` is refused there too. What the file adds to the review is counted
+  there, in bytes and in fields: its entry in the list of files and the
+  imports and addresses first found in it. A field that follows finds those
+  already counted.
+- A list of files with no file in it is refused at its `]`.
 - A package is checked when it closes: for a file to execute; in a
   deployment, for its `gnomod.toml`; and in a script without one, for the
-  size of its `gno.mod`.
+  size of its `gno.mod`. What closing adds to the review is counted then: the
+  number of files, the source size, the fingerprint, "None" for an empty
+  list, and the notices of lists cut short ("and N more", the two warnings).
+  A package can therefore pass every file and exceed a review limit at its
+  `}`.
 - The document must be complete when the last chunk has been read. That
   chunk may be empty, after a chunk that ended the document.
 
@@ -234,7 +249,9 @@ decodes fails `Tx.ValidateBasic`.
 
 A transaction that holds an `m_addpkg` or `m_run` message, or an
 `m_create_session` message that allows `vm/run` or `*`, is refused with
-`PACKAGE_TX_DISABLED` unless the Packages setting is on. The setting is read
+`PACKAGE_TX_DISABLED` unless the Packages setting is on. The device first
+shows "Enable Packages in Settings", and answers when that page is over,
+then returns home; until then the command is pending (see "Busy"). The setting is read
 when the last chunk arrives: a valid earlier chunk is acknowledged whatever
 the setting is, and a setting turned off meanwhile refuses the signature and
 closes the session. Other messages that
@@ -366,7 +383,7 @@ the fingerprint. `docs/GNO.instructions.md` defines them.
 | `0xB002` | ADDR_DISPLAY_FAIL | The address to show is not valid text. The app derives the address itself, so no host input leads here, and a failure of the screen is not reported this way |
 | `0xB005` | TX_PARSING_FAIL | The payload is not an accepted gno sign doc or sign-data document |
 | `0xB008` | TX_SIGN_FAIL | Signing failed |
-| `0xB009` | KEY_DERIVE_FAIL | Key derivation failed |
+| `0xB009` | KEY_DERIVE_FAIL | The public key could not be computed from the derived key |
 | `0xB00B` | INVALID_PATH | The path is outside `m/44'/118'/a'/0/i` |
 | `0xB00C` | TX_NO_SESSION | A payload chunk arrived without an open session |
 | `0xB00D` | TX_WRONG_SIGNER | A message, or a sign-data document, is signed by an address other than the device's |
@@ -405,4 +422,8 @@ included, whenever no command is waiting for its reply, which includes
 "Show address": a host can close the app while the user is in that flow.
 
 A status page also closes a review that the user approved but that failed to
-sign (`TX_SIGN_FAIL`).
+sign (`TX_SIGN_FAIL`): the system's signing call failed, or gave a signature
+that is not a well-formed DER one with R and S in range. The page is then the
+one a refusal shows ("Transaction rejected" or "Message rejected"), although
+the user approved: the host tells the two apart by the status, `0xB008` and
+not `DENY`.

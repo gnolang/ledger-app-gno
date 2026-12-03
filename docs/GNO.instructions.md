@@ -31,15 +31,16 @@ regenerating the vectors and updating this file together.
   address.
 - "Show address" on the home screen lets the user check an address without a host: they type an
   account, then an index, on two keypads, and the device shows the address and path for
-  `m/44'/118'/account'/0/index`. Back on the index keypad returns to the account keypad, and
+  `m/44'/118'/account'/0/index`, then "Address verified" or "Address verification cancelled" for
+  the user's choice, and returns home. Back on the index keypad returns to the account keypad, and
   back on the account keypad to the home screen. The keypad itself takes no more than seven
   digits and validates none: an eighth is ignored. Should NBGL ever hand over anything else, the
-  flow ends on "Invalid account" or "Invalid address index", and a failed derivation on "Could
+  flow ends on "Invalid account" or "Invalid address index", and a public key that cannot be computed on "Could
   not derive the address"; each returns home without showing an address. None is a host
   status. Each
   keypad takes 1 to 7 digits (up to 9,999,999), because Nano's NBGL keypad keeps the entry in
   8 bytes and displays it as a C string. Larger numbers remain reachable over `GET_PUBLIC_KEY`.
-  While the flow is on screen the app answers every command it is given `0x6901`, so no host
+  While the flow is on screen, that last page included, the app answers every command it is given `0x6901`, so no host
   request can replace the address the user asked for with another under the same title. BOLOS
   commands do not reach the app (see "APDU protocol").
 
@@ -55,7 +56,8 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
 - `uint64`/`int64` values are JSON **strings** holding a canonical decimal: digits only, no sign,
   no leading zero. `account_number` and `sequence` are unsigned 64-bit. A transaction's `gas`
   is from 1 to `2^60 - 1` (`maxGasWanted` in `tm2/pkg/std/tx.go`): the ante handler charges gas
-  for each byte of a transaction, so zero can never do. The device checks that it is not zero,
+  for each byte of a transaction, so zero can never do for a transaction delivered to a running
+  chain (genesis, at height zero, runs unmetered). The device checks that it is not zero,
   not that it is enough. `pkg_height` and `expires_at` are from 0 to
   `2^63 - 1`.
 - `chain_id` is not empty and, in a transaction, at most 50 bytes (`MaxChainIDLen`).
@@ -118,7 +120,7 @@ A transaction holds 1 to 8 messages (the 8 is the device's limit).
 
 The device aims to sign only what a chain could execute as shown. Short of the chain's state it
 cannot be sure: a one-gas transaction and a package of exactly the size limit pass its checks
-and fail on any chain. Beyond the exact bytes, it applies
+and fail when delivered to any running chain. Beyond the exact bytes, it applies
 the checks gno makes on a message without chain state and without parsing a package's source
 or its module file
 (`src/tx/rules.rs`):
@@ -218,7 +220,7 @@ still be refused by the chain for those reasons.
   does not end in `/`. gno matches such an entry against the realm at that path **and every
   realm below it**, so the device shows it followed by " and realms below it". The other entries
   are shown as written.
-- **Warnings.** A warning field precedes the message's fields for `*` ("Session may send coins,
+- **Warnings.** A warning field follows the message's type, before its other fields, for `*` ("Session may send coins,
   call any realm and run scripts"), for `vm/run` ("Session may run any script as you"), for
   `expires_at` = `0` ("Session never expires", with the expiry shown as "Never"), and for a spend
   limit without a period ("Spend limit never resets").
@@ -236,7 +238,7 @@ still be refused by the chain for those reasons.
   another existing account's.
 - **Spending.** `spend_limit`, when present, is a valid non-empty coin set. Absent, it is shown
   as "None (cannot spend your coins)": gno counts gas fees against the limit, so such a session cannot pay
-  a fee either. The limit is on the account's own coins: a session allowed to call a realm can
+  a fee either. It also counts the storage deposits a call locks, and does not give the allowance back when a deposit is refunded. The limit is on the account's own coins: a session allowed to call a realm can
   still make that realm pay out of the realm's coins. `spend_period`, when present, is from 1 to 2,592,000 seconds (30 days,
   `MaxSpendPeriod`). Absent with a limit, the limit is a lifetime one, shown as "Lifetime (never
   resets)". Absent without a limit, nothing is shown for it.
@@ -297,7 +299,7 @@ works like this:
    limits transfers from your account" for `m_run` and "Chain may charge a submission fee not shown here" for `m_addpkg`;
    any warning about lists cut short; the package path and name; the imports and the addresses in
    code (see "Highlights"); the file count; the first 16 files, each with its size, then "and N
-   more" if there are more; the total source size; the fingerprint, in full hex; `send`, under
+   more" if there are more; the source size, which is the decoded bytes of this package's file bodies, without their names; the fingerprint, in full hex; `send`, under
    "Send" for `m_addpkg` and "Send to self" for `m_run`; for `m_run`, `max_send`; and
    `max_deposit`. The transaction's memo (if any), fee, gas limit and chain ID close the review.
 5. **Highlights** (`src/tx/source.rs`). While hashing each body, a single-pass Go tokenizer
@@ -308,7 +310,8 @@ works like this:
      a string literal, not in comments. A word is a run of ASCII letters, digits and `_`. In
      code, where Go's identifiers may hold letters of any script, non-ASCII bytes belong to the
      word too; in a string literal they end it, so an address between typographic quotes or
-     dashes is found. All-uppercase bech32 is accepted by the chain, so it is matched too and
+     dashes is found, and so is one beside an escape such as `\x20` or `\n`, which is read
+     as the one character it stands for. All-uppercase bech32 is accepted by the chain, so it is matched too and
      shown lowercase. The signer's own address is marked "(you)".
 
    Both lists are distinct values in order of first appearance, cut at 16 imports and 8
@@ -337,13 +340,16 @@ works like this:
    - A chain that parks submissions may also take a submission charge from the creator, set by
      the chain's `inert_submission_charge` parameter and paid whether or not the package is
      ever approved. No field of the message states or caps it, and the device cannot know it,
-     hence the warning on every `m_addpkg`.
+     hence the warning on every `m_addpkg`. gno itself caps the parameter at
+     1,000,000,000,000 ugnot (1,000,000 GNOT), and takes nothing when the parameter is empty or
+     the chain names no collector for it.
    - `send` of an `m_run` goes from the caller to the caller: the script sees it as the coins
      sent with the call, and nothing leaves the account. The caller must still hold the amount.
    - `max_send` bounds the coins an `m_run` script moves out of the account.
 7. **Gate.** A transaction that holds an `m_addpkg` or `m_run` message, or an `m_create_session`
    that allows `vm/run` or `*`, is refused with `PACKAGE_TX_DISABLED` unless the "Packages"
-   setting is on (`Review::runs_code`). `m_call` and `m_enable_pkg` also make the chain run code,
+   setting is on (`Review::runs_code`). The device shows "Enable Packages in Settings", then
+   answers and returns home. `m_call` and `m_enable_pkg` also make the chain run code,
    and do not need the setting: what they run is on chain already, or named by its hash. The setting is
    read when the last chunk arrives, so one turned off while a payload streams refuses it then,
    and the session closes. NVM
@@ -391,7 +397,8 @@ message:
   bytes, the device's limit for a displayed value. A longer one returns `TX_TOO_LARGE`, since a
   proof must be over words the device can show in full.
 - **`origin`** names the requesting service, in the spelling gno accepts, so that a web origin
-  has one spelling and no two look alike on screen. It is at most 256 bytes and reads
+  has one spelling. Two different origins can still resemble each other (`wallet1.example` and
+  `walletl.example`): the device shows the origin as given and does not judge it. It is at most 256 bytes and reads
   `scheme://host` or `scheme://host:port`, with nothing after:
   - the scheme is a lowercase letter followed by lowercase letters, digits, `+`, `-` or `.`;
   - the host is a DNS name of labels of 1 to 63 lowercase letters, digits or `-`, none starting
@@ -522,7 +529,7 @@ descriptors) while showing it, and Nano X cannot raise its heap above 16 KiB wit
 stack, so the signing session is also boxed and freed before the review is shown. The other
 devices get a 24 KiB heap (`.cargo/config.toml`). `test_sign_review_near_memory_limit` signs a
 review of 58 fields and 3060 bytes on every device, and `host-tests/tests/rules.rs` lands on each
-limit exactly. Ledger's build always takes the latest `ledger_device_sdk`, so rerun the device
+limit exactly, but for the length of an import path, which `host-tests/tests/parser.rs` does. Ledger's build always takes the latest `ledger_device_sdk`, so rerun the device
 test after an SDK bump: the heap a field needs has changed between SDK versions.
 
 Package lists are the one place where the review shows fewer items than exist: for each

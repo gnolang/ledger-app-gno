@@ -487,6 +487,45 @@ fn package_review_announces_what_it_cannot_list() {
     assert_eq!(count("File"), host_tests::tx::MAX_LISTED_FILES + 1);
     assert!(f.contains(&("Files".into(), "20".into())));
     assert!(f.contains(&("File".into(), "and 4 more".into())));
+
+    // What is listed is what comes first, in order, read from the payload.
+    let decoded: Value = serde_json::from_str(&doc).unwrap();
+    let files = decoded["msgs"][0]["package"]["files"].as_array().unwrap();
+    let source = files.iter().find(|f| f["name"] == "limits.gno").unwrap()["body"]
+        .as_str()
+        .unwrap();
+    let quoted = |line: &str| line.split('"').nth(1).map(str::to_owned);
+    let imports: Vec<String> = source
+        .lines()
+        .filter(|l| l.starts_with('\t'))
+        .filter_map(quoted)
+        .collect();
+    let addresses: Vec<String> = source
+        .lines()
+        .filter(|l| l.starts_with("var a"))
+        .filter_map(quoted)
+        .collect();
+    assert_eq!((imports.len(), addresses.len()), (17, 9));
+    let shown = |name: &str| -> Vec<String> {
+        f.iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+            .collect()
+    };
+    assert_eq!(shown("Import"), imports[..16]);
+    assert_eq!(shown("Address in code"), addresses[..8]);
+    let mut listed: Vec<String> = files[..16]
+        .iter()
+        .map(|f| {
+            format!(
+                "{} ({} bytes)",
+                f["name"].as_str().unwrap(),
+                f["body"].as_str().unwrap().len()
+            )
+        })
+        .collect();
+    listed.push("and 4 more".into());
+    assert_eq!(shown("File"), listed);
 }
 
 /// Replaces the body of `render.gno` in the highlights vector.
@@ -573,6 +612,22 @@ fn source_scanner_resists_evasion() {
     let (_, addrs) = highlights(&v, &format!("package tipjar\\nvar \u{e9}{found} = 1\\n"));
     assert_eq!(addrs, vec![treasurer.to_string(), me.clone()]);
 
+    // An escape in a string is one character, whose digits are not part of
+    // the address beside it.
+    for escape in ["x20", "040", "u0020", "U00000020", "n", "t"] {
+        for text in [
+            format!("\\\\{escape}{found}"),
+            format!("{found}\\\\{escape}"),
+        ] {
+            let body = format!("package tipjar\\nvar x = \\\"{text}\\\"\\n");
+            let (_, addrs) = highlights(&v, &body);
+            assert_eq!(addrs[0], found, "{text}");
+        }
+        // A letter after the escape is still glued to the address.
+        let body = format!("package tipjar\\nvar x = \\\"\\\\{escape}a{found}\\\"\\n");
+        let (_, addrs) = highlights(&v, &body);
+        assert_eq!(addrs, vec![treasurer.to_string(), me.clone()], "{escape}");
+    }
     // An import path too long to show refuses the transaction.
     let long = "p".repeat(host_tests::tx::source::MAX_IMPORT_LEN + 1);
     let doc = with_render_body(&v, &format!("package tipjar\\nimport \\\"{long}\\\"\\n"));
@@ -946,10 +1001,13 @@ fn rejects_oversized_values_instead_of_truncating() {
 fn large_package_streams_in_bounded_memory() {
     let v = vectors();
     let body = "a".repeat(200_000);
-    let doc = case(&v, "run").replace(
+    let small = case(&v, "run");
+    let doc = small.replace(
         "\"body\":\"package main",
         &format!("\"body\":\"// {body}\\npackage main"),
     );
+    // The comment went in, once: its bytes and those of "// " and "\n".
+    assert_eq!(doc.len(), small.len() + body.len() + 5);
     let r = parse_chunked(&v.address, doc.as_bytes(), 250).unwrap();
     let fp = r.fields.iter().find(|f| f.name == "Fingerprint").unwrap();
     assert_eq!(fp.value, reference_fingerprint(&doc));

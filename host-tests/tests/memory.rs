@@ -68,11 +68,13 @@ const BOUND: usize = 24 * 1024;
 #[test]
 fn a_large_package_streams_without_buffering() {
     let _serial = SERIAL.lock().unwrap();
-    let (signer, doc) = vector("run");
-    let doc = doc.replace(
+    let (signer, small) = vector("run");
+    let doc = small.replace(
         "\"body\":\"package main",
         &format!("\"body\":\"// {}\\npackage main", "a".repeat(200_000)),
     );
+    // The comment went in, once: its bytes and those of "// " and "\n".
+    assert_eq!(doc.len(), small.len() + 200_005);
     let (result, peak) = measure(&signer, doc.as_bytes());
     result.unwrap();
     assert!(peak < BOUND, "peak {peak}");

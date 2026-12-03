@@ -1193,3 +1193,216 @@ fn a_later_message_does_not_lift_the_gate() {
     let r = parse(&v.address, &followed_by_a_send(&v, "send")).unwrap();
     assert_eq!((r.blind, r.runs_code), (false, false));
 }
+
+/// Standard base64 of bytes whose length is a multiple of three.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    assert_eq!(bytes.len() % 3, 0);
+    bytes
+        .chunks(3)
+        .flat_map(|g| {
+            let n = (g[0] as usize) << 16 | (g[1] as usize) << 8 | g[2] as usize;
+            [n >> 18, n >> 12 & 63, n >> 6 & 63, n & 63].map(|i| ALPHABET[i] as char)
+        })
+        .collect()
+}
+
+#[test]
+fn signed_numbers_end_at_the_largest_gno_holds() {
+    let v = vectors();
+    let max = i64::MAX.to_string();
+    let over = (i64::MAX as u64 + 1).to_string();
+    // Coin amounts and the fee.
+    for (name, from, field) in [
+        ("send", r#""amount":"1234567ugnot""#, "Amount"),
+        ("call_send_no_args", r#""send":"5ugnot""#, "Send"),
+    ] {
+        let key = from.split(':').next().unwrap();
+        let r = changed(&v, name, from, &format!(r#"{key}:"{max}foo""#)).unwrap();
+        assert_eq!(value(&r, field), format!("{max} foo"), "{name}");
+        assert_eq!(
+            changed(&v, name, from, &format!(r#"{key}:"{over}foo""#)).err(),
+            Some(Error::InvalidCoins),
+            "{name}"
+        );
+    }
+    let fee = r#"{"amount":"1000","denom":"ugnot"}"#;
+    let r = changed(
+        &v,
+        "send",
+        fee,
+        &format!(r#"{{"amount":"{max}","denom":"foo"}}"#),
+    )
+    .unwrap();
+    assert_eq!(value(&r, "Fee"), format!("{max} foo"));
+    assert_eq!(
+        changed(
+            &v,
+            "send",
+            fee,
+            &format!(r#"{{"amount":"{over}","denom":"foo"}}"#)
+        )
+        .err(),
+        Some(Error::InvalidCoins)
+    );
+    // A height and an expiry.
+    let height = r#""pkg_height":"42""#;
+    let r = changed(
+        &v,
+        "enable_pkg",
+        height,
+        &format!(r#""pkg_height":"{max}""#),
+    )
+    .unwrap();
+    assert_eq!(value(&r, "Submitted at"), format!("block {max}"));
+    assert_eq!(
+        changed(
+            &v,
+            "enable_pkg",
+            height,
+            &format!(r#""pkg_height":"{over}""#)
+        )
+        .err(),
+        Some(Error::InvalidNumber)
+    );
+    let expiry = r#""expires_at":"1798761600""#;
+    assert!(changed(
+        &v,
+        "create_session",
+        expiry,
+        &format!(r#""expires_at":"{max}""#)
+    )
+    .is_ok());
+    assert_eq!(
+        changed(
+            &v,
+            "create_session",
+            expiry,
+            &format!(r#""expires_at":"{over}""#)
+        )
+        .err(),
+        Some(Error::InvalidNumber)
+    );
+}
+
+#[test]
+fn a_package_hash_and_a_session_key_have_their_exact_form() {
+    let v = vectors();
+    let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    let field = format!(r#""pkg_hash":"{hash}""#);
+    for to in [
+        &hash[..63],
+        &format!("{hash}0")[..],
+        &hash.to_uppercase()[..],
+        "",
+    ] {
+        assert_eq!(
+            changed(&v, "enable_pkg", &field, &format!(r#""pkg_hash":"{to}""#)).err(),
+            Some(Error::InvalidValue),
+            "{to}"
+        );
+    }
+    // A key of the right length that is not a compressed point's encoding.
+    for name in ["create_session", "revoke_session"] {
+        let doc = case(&v, name);
+        let (head, tail) = doc
+            .split_once(r#""@type":"/tm.PubKeySecp256k1","value":""#)
+            .unwrap();
+        let (_, tail) = tail.split_once('"').unwrap();
+        for prefix in [0x04u8, 0x00, 0x01] {
+            let mut key = [0x11u8; 33];
+            key[0] = prefix;
+            let doc = format!(
+                r#"{head}"@type":"/tm.PubKeySecp256k1","value":"{}"{tail}"#,
+                base64(&key)
+            );
+            assert_eq!(
+                parse(&v.address, &doc).err(),
+                Some(Error::InvalidEncoding),
+                "{name} {prefix:#x}"
+            );
+        }
+        for prefix in [0x02u8, 0x03] {
+            let mut key = [0x11u8; 33];
+            key[0] = prefix;
+            let doc = format!(
+                r#"{head}"@type":"/tm.PubKeySecp256k1","value":"{}"{tail}"#,
+                base64(&key)
+            );
+            assert!(parse(&v.address, &doc).is_ok(), "{name} {prefix:#x}");
+        }
+    }
+}
+
+#[test]
+fn a_transaction_message_has_no_second_type() {
+    let v = vectors();
+    let tag = r#""@type":"/bank.MsgSend","#;
+    let doc = case(&v, "send").replacen(tag, &format!(r#"{tag}"type":"sign/MsgSignData","#), 1);
+    let closes = doc.find(r#""type":"sign"#).unwrap() + r#""type""#.len();
+    let signer: [u8; encoding::ADDRESS_LEN] = v.address.as_bytes().try_into().unwrap();
+    let mut p = Parser::<HostHashes>::new(signer);
+    assert_eq!(p.feed(&doc.as_bytes()[..closes - 1]), Ok(()));
+    assert_eq!(
+        p.feed(&doc.as_bytes()[closes - 1..closes]),
+        Err(Error::UnknownKey)
+    );
+}
+
+#[test]
+fn the_fields_a_file_adds_are_counted_when_its_name_closes() {
+    let v = vectors();
+    // A call of 35 arguments fills 40 fields; a deployment's type, warning
+    // and deposit make 43; one file of `imports` imports adds one more each.
+    let call = case(&v, "call");
+    let start = call.find("\"msgs\":[").unwrap() + "\"msgs\":[".len();
+    let end = call.find("],\"sequence\"").unwrap();
+    let args = vec![r#""a""#; 35].join(",");
+    let call_msg = call[start..end].replacen(
+        r#""args":["1","Hello","World"]"#,
+        &format!(r#""args":[{args}]"#),
+        1,
+    );
+    let deploy = case(&v, "addpkg");
+    let deploy_msg = &deploy[deploy.find("\"msgs\":[").unwrap() + "\"msgs\":[".len()
+        ..deploy.find("],\"sequence\"").unwrap()];
+    let files = deploy_msg.find("\"files\":[").unwrap() + "\"files\":[".len();
+    let files_end = deploy_msg.find("],\"name\":\"").unwrap();
+    let doc = |imports: usize| {
+        let body: String = (0..imports)
+            .map(|i| format!("import \\\"i{i:02}\\\"\\n"))
+            .collect();
+        format!(
+            "{}{},{}{{\"body\":\"package hello\\n{}\",\"name\":\"a.gno\"}},{{\"body\":\"\",\"name\":\"gnomod.toml\"}}{}{}",
+            &call[..start],
+            call_msg,
+            &deploy_msg[..files],
+            body,
+            &deploy_msg[files_end..],
+            &call[end..]
+        )
+    };
+    let fed = |doc: &str| {
+        let closes = doc.find("\"name\":\"a.gno\"").unwrap() + "\"name\":\"a.gno\"".len();
+        let signer: [u8; encoding::ADDRESS_LEN] = v.address.as_bytes().try_into().unwrap();
+        let mut p = Parser::<HostHashes>::new(signer);
+        p.feed(&doc.as_bytes()[..closes - 1]).unwrap();
+        p.feed(&doc.as_bytes()[closes - 1..closes])
+    };
+    // 43 + 14 imports + the file is 58, the most; one import more is not.
+    assert_eq!(fed(&doc(14)), Ok(()));
+    assert_eq!(fed(&doc(15)), Err(Error::ReviewTooLarge));
+    // One import fewer leaves a slot for the module file. With all 58
+    // spoken for, the package's own name is one too many, at the quote that
+    // closes it.
+    let full = doc(13);
+    let name = full.find("],\"name\":\"hello\"").unwrap() + "],\"name\":\"hello\"".len();
+    let signer: [u8; encoding::ADDRESS_LEN] = v.address.as_bytes().try_into().unwrap();
+    let mut p = Parser::<HostHashes>::new(signer);
+    assert_eq!(p.feed(&full.as_bytes()[..name - 1]), Ok(()));
+    assert_eq!(
+        p.feed(&full.as_bytes()[name - 1..name]),
+        Err(Error::ReviewTooLarge)
+    );
+    assert_eq!(MAX_REVIEW_FIELDS, 58);
+}

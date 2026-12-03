@@ -77,6 +77,8 @@ enum Lex {
     BlockStar,
     Str,
     StrEscape,
+    /// The digits of a `\x`, `\u`, `\U` or octal escape, this many to come.
+    StrEscapeDigits(u8),
     RawStr,
     Rune,
     RuneEscape,
@@ -186,9 +188,30 @@ impl Scanner {
                 }
                 _ => self.literal_byte(b),
             },
+            // An escape is one character of the string and no part of a
+            // word, digits included: an address may follow it at once.
             Lex::StrEscape => {
                 self.take_literal_byte(b);
-                self.lex = Lex::Str;
+                self.lex = match b {
+                    b'x' => Lex::StrEscapeDigits(2),
+                    b'u' => Lex::StrEscapeDigits(4),
+                    b'U' => Lex::StrEscapeDigits(8),
+                    b'0'..=b'7' => Lex::StrEscapeDigits(2),
+                    _ => Lex::Str,
+                };
+            }
+            Lex::StrEscapeDigits(left) => {
+                if b.is_ascii_hexdigit() {
+                    self.take_literal_byte(b);
+                    self.lex = match left {
+                        1 => Lex::Str,
+                        _ => Lex::StrEscapeDigits(left - 1),
+                    };
+                } else {
+                    // Not an escape Go accepts; the byte is read as the string's.
+                    self.lex = Lex::Str;
+                    self.byte(b);
+                }
             }
             Lex::RawStr => match b {
                 b'`' => self.end_literal(),

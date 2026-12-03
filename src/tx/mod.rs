@@ -213,6 +213,9 @@ pub struct Parser<H: Hashes> {
     /// Decoded bytes of the file names and bodies of every package so far,
     /// which a transaction cannot be smaller than.
     package_bytes: u64,
+    /// Review fields the open package will add for the files read so far,
+    /// which are kept aside until it closes.
+    reserved_fields: usize,
 }
 
 impl<H: Hashes> Parser<H> {
@@ -240,6 +243,7 @@ impl<H: Hashes> Parser<H> {
             sequence: String::new(),
             package: None,
             package_bytes: 0,
+            reserved_fields: 0,
         }
     }
 
@@ -346,7 +350,7 @@ impl<H: Hashes> Parser<H> {
         mut value: String,
         rank: u16,
     ) -> Result<(), Error> {
-        if self.review.fields.len() == MAX_REVIEW_FIELDS {
+        if self.review.fields.len() + self.reserved_fields >= MAX_REVIEW_FIELDS {
             return Err(Error::ReviewTooLarge);
         }
         // Values grow byte by byte; the review is held until approval.
@@ -802,11 +806,13 @@ impl<H: Hashes> Parser<H> {
             pkg.has_module = true;
         }
         let mut cost = 0;
+        let mut slots = 0;
         if counts {
             let mut room = source::MAX_IMPORTS - pkg.found.imports.len();
             for path in &findings.imports {
                 if room > 0 && !pkg.found.has_import(path) {
                     room -= 1;
+                    slots += 1;
                     cost += field_cost(IMPORT_LABEL, encoding::display_len(path));
                 }
             }
@@ -814,6 +820,7 @@ impl<H: Hashes> Parser<H> {
             for addr in &findings.addresses {
                 if room > 0 && !pkg.found.addresses.contains(addr) {
                     room -= 1;
+                    slots += 1;
                     let you = if *addr == signer { YOU_SUFFIX.len() } else { 0 };
                     cost += field_cost(ADDRESS_LABEL, encoding::ADDRESS_LEN + you);
                 }
@@ -822,11 +829,18 @@ impl<H: Hashes> Parser<H> {
         let body_len = pkg.body_len;
         let listed = pkg.listed.len() < MAX_LISTED_FILES;
         if listed {
+            slots += 1;
             let size =
                 encoding::decimal_len(body_len) + FILE_SIZE_PREFIX.len() + FILE_SIZE_SUFFIX.len();
             cost += field_cost(FILE_LABEL, encoding::display_len(name) + size);
         }
         self.charge(cost)?;
+        // Their fields are counted now too, so a review with too many is
+        // refused as this file's name closes.
+        self.reserved_fields += slots;
+        if self.review.fields.len() + self.reserved_fields > MAX_REVIEW_FIELDS {
+            return Err(Error::ReviewTooLarge);
+        }
 
         let pkg = self.package.as_mut().ok_or(Error::Syntax)?;
         if counts {
@@ -1068,6 +1082,8 @@ impl<H: Hashes> Parser<H> {
         let pkg = self.package.take().ok_or(Error::Syntax)?;
         // gno refuses a package with no file to execute, and a deployment
         // without its module file.
+        // What was reserved for the lists is pushed below.
+        self.reserved_fields = 0;
         let deployment = self.message.kind == Some(MessageKind::AddPackage);
         if !pkg.executes || (deployment && !pkg.has_module) {
             return Err(Error::InvalidValue);
