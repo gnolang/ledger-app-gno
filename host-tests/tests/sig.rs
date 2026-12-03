@@ -92,6 +92,17 @@ fn rejects_anything_but_strict_der() {
     reject(&[0x30, 0x08, 0x02, 0x02, 0x00, 0x01, 0x02, 0x02, 0x00, 0x01]);
     reject(&[0x30, 0x06, 0x02, 0x01, 0x81, 0x02, 0x01, 0x01]);
     reject(&[0x30, 0x06, 0x02, 0x00, 0x02, 0x02, 0x01, 0x01]);
+    // A positive integer of 33 significant bytes, in either position.
+    let mut wide = vec![0x02, 33, 0x01];
+    wide.extend([0x01u8; 32]);
+    for body in [[wide.clone(), int(&s)].concat(), [int(&r), wide].concat()] {
+        let mut sequence = vec![0x30, body.len() as u8];
+        sequence.extend(body);
+        reject(&sequence);
+    }
+    // An integer that declares more bytes than its sequence has left.
+    reject(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x05, 0x01]);
+    reject(&[0x30, 0x06, 0x02, 0x09, 0x01, 0x02, 0x01, 0x01]);
     // Framing: wrong lengths, trailing data, long-form length, wrong tags.
     let mut long = good.clone();
     long[1] += 1;

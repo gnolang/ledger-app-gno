@@ -77,8 +77,10 @@ enum Lex {
     BlockStar,
     Str,
     StrEscape,
-    /// The digits of a `\x`, `\u`, `\U` or octal escape, this many to come.
-    StrEscapeDigits(u8),
+    /// The hex digits of a `\x`, `\u` or `\U` escape, this many to come.
+    StrHex(u8),
+    /// The digits of an octal escape, this many to come.
+    StrOctal(u8),
     RawStr,
     Rune,
     RuneEscape,
@@ -104,6 +106,8 @@ pub struct Scanner {
     word_len: usize,
     /// Whether the open string literal is an import path being captured.
     capture: bool,
+    /// The value of the numeric escape being read.
+    escape: u32,
     literal: Vec<u8>,
     found: Findings,
 }
@@ -134,6 +138,7 @@ impl Scanner {
             word: [0; WORD_CAP],
             word_len: 0,
             capture: false,
+            escape: 0,
             literal: Vec::new(),
             found: Findings::default(),
         }
@@ -182,39 +187,44 @@ impl Scanner {
                 // An unterminated literal is invalid Go; resynchronize on the next line.
                 b'\n' => self.abandon_literal(),
                 b'\\' => {
-                    self.end_word();
                     self.take_literal_byte(b);
                     self.lex = Lex::StrEscape;
                 }
                 _ => self.literal_byte(b),
             },
-            // An escape is one character of the string and no part of a
-            // word, digits included: an address may follow it at once.
+            // An escape is the one character it stands for: its digits are
+            // not the word's, and the character joins or ends the word.
             Lex::StrEscape => {
                 self.take_literal_byte(b);
+                self.escape = 0;
                 self.lex = match b {
-                    b'x' => Lex::StrEscapeDigits(2),
-                    b'u' => Lex::StrEscapeDigits(4),
-                    b'U' => Lex::StrEscapeDigits(8),
-                    b'0'..=b'7' => Lex::StrEscapeDigits(2),
-                    _ => Lex::Str,
+                    b'x' => Lex::StrHex(2),
+                    b'u' => Lex::StrHex(4),
+                    b'U' => Lex::StrHex(8),
+                    b'0'..=b'7' => {
+                        self.escape = (b - b'0') as u32;
+                        Lex::StrOctal(2)
+                    }
+                    // The others stand for a control character, a quote or
+                    // a backslash, none of them a word's.
+                    _ => {
+                        self.end_word();
+                        Lex::Str
+                    }
                 };
             }
-            Lex::StrEscapeDigits(left) => {
-                if b.is_ascii_hexdigit() {
-                    self.take_literal_byte(b);
-                    self.lex = match left {
-                        1 => Lex::Str,
-                        _ => Lex::StrEscapeDigits(left - 1),
-                    };
-                } else {
-                    // Not an escape Go accepts; the byte is read as the string's.
-                    self.lex = Lex::Str;
-                    self.byte(b);
-                }
-            }
+            Lex::StrHex(left) => match (b as char).to_digit(16) {
+                Some(digit) => self.escape_digit(b, 4, digit, left, Lex::StrHex(left - 1)),
+                None => self.broken_escape(b),
+            },
+            Lex::StrOctal(left) => match (b as char).to_digit(8) {
+                Some(digit) => self.escape_digit(b, 3, digit, left, Lex::StrOctal(left - 1)),
+                None => self.broken_escape(b),
+            },
             Lex::RawStr => match b {
                 b'`' => self.end_literal(),
+                // Go drops a carriage return from a raw string's value.
+                b'\r' => self.take_literal_byte(b),
                 _ => self.literal_byte(b),
             },
             Lex::Rune => match b {
@@ -277,6 +287,30 @@ impl Scanner {
 
     /// A byte inside a string literal: part of a possible address, and of the
     /// import path when one is being captured.
+    /// Takes one digit of a numeric escape; the last one settles the
+    /// character, which joins the open word or ends it.
+    fn escape_digit(&mut self, b: u8, bits: u32, digit: u32, left: u8, next: Lex) {
+        self.take_literal_byte(b);
+        // Eight hex digits fill the value exactly, so nothing is shifted out.
+        self.escape = self.escape << bits | digit;
+        if left > 1 {
+            self.lex = next;
+            return;
+        }
+        self.lex = Lex::Str;
+        match u8::try_from(self.escape) {
+            Ok(c) if is_text_word_byte(c) => self.push_word(c),
+            _ => self.end_word(),
+        }
+    }
+
+    /// An escape Go does not accept ends the word; the byte is the string's.
+    fn broken_escape(&mut self, b: u8) {
+        self.end_word();
+        self.lex = Lex::Str;
+        self.byte(b);
+    }
+
     fn literal_byte(&mut self, b: u8) {
         if is_text_word_byte(b) {
             self.push_word(b);

@@ -91,7 +91,9 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
 
 ## Signature
 
-- ECDSA secp256k1 over `SHA-256(sign_bytes)`, not the Keccak-256 the boilerplate used.
+- ECDSA secp256k1 over `SHA-256(sign_bytes)`, not the Keccak-256 the boilerplate used, with
+  the deterministic nonce of RFC 6979 (SHA-256), as gno's own signer: the device's signature
+  equals gno's byte for byte.
 - Return a 64-byte `R || S` signature with low-S. tm2 rejects any other length, and both of its
   verifiers reject high-S. Do not return DER.
 - The host puts the signature in the transaction with the signing path's compressed public key,
@@ -128,7 +130,8 @@ or its module file
 - each message's `ValidateBasic`;
 - of `Tx.ValidateBasic`, what a sign doc holds: the gas limit and the fee. Signatures are not
   part of it;
-- three bounds that hold on every chain, whatever its parameters: a gas limit above zero; a
+- three bounds that hold for a transaction delivered to a running chain, whatever its
+  parameters: a gas limit above zero; a
   path of at most 256 bytes for a deployment and for the package an `m_call`, an `m_enable_pkg`
   or an `m_reject_pkg` names (the path in a session's call entry is not limited this way); and
   packages whose files, decoded, are no larger than the largest transaction a chain can be set
@@ -198,7 +201,7 @@ still be refused by the chain for those reasons.
   the whole run. Absent, the chain refuses every such send in a live transaction, shown as "None
   (cannot send your coins)". gno lifts the cap in one case only: a run without `max_send` replayed
   from a past chain's history, at a block height above zero. Present, it is a valid, non-empty coin set, shown in full. The cap is on the account's own coins: a script can still make a realm it calls pay out of that realm's coins.
-- `m_enable_pkg` and `m_reject_pkg`: gno's `ValidateBasic` only asks that `pkg_path` is not
+- `m_enable_pkg` and `m_reject_pkg`: of the path, gno's `ValidateBasic` only asks that it is not
   empty. The device asks for a path an `m_addpkg` may have (see "Package fields"), since only a
   deployment parks a package for approval.
 - `m_enable_pkg` alone has `pkg_hash` and `pkg_height`; in an `m_reject_pkg` they are unknown
@@ -238,7 +241,7 @@ still be refused by the chain for those reasons.
   another existing account's.
 - **Spending.** `spend_limit`, when present, is a valid non-empty coin set. Absent, it is shown
   as "None (cannot spend your coins)": gno counts gas fees against the limit, so such a session cannot pay
-  a fee either. It also counts the storage deposits a call locks, and does not give the allowance back when a deposit is refunded. The limit is on the account's own coins: a session allowed to call a realm can
+  a fee either. It also counts the storage deposits a call locks, and does not give the allowance back when a deposit is refunded. Before running a session's transaction gno checks the fee and the amounts its messages declare against what is left of the limit, a send to the account itself included, although such a send is not then deducted. The limit is on the account's own coins: a session allowed to call a realm can
   still make that realm pay out of the realm's coins. `spend_period`, when present, is from 1 to 2,592,000 seconds (30 days,
   `MaxSpendPeriod`). Absent with a limit, the limit is a lifetime one, shown as "Lifetime (never
   resets)". Absent without a limit, nothing is shown for it.
@@ -292,7 +295,9 @@ works like this:
 3. **Package fingerprint.** While streaming, the device computes
    `SHA-256(for each file: u32be(len(name)) | name | SHA-256(body))` over the decoded files.
    Each body is hashed on its own because amino sorts `body` before `name`. This is **not** gno's
-   `PackageContentHash`, which rewrites `gnomod.toml` before hashing and needs a TOML parser.
+   `PackageContentHash`, the `pkg_hash` of an approval, which rewrites `gnomod.toml` before
+   hashing and needs a TOML parser, sorts the files by name, and frames each differently: the
+   SHA-256 of, for each file, `<len(name)>:<name><len(body)>:<body>` with the lengths in decimal.
    `docs/APDU.md` is the normative definition.
 4. **Review screens.** After the blind-signing warning and the transaction's sequence and
    signer, the message shows: its type; a warning, "Script acts as your account. Max send
@@ -341,8 +346,8 @@ works like this:
      the chain's `inert_submission_charge` parameter and paid whether or not the package is
      ever approved. No field of the message states or caps it, and the device cannot know it,
      hence the warning on every `m_addpkg`. gno itself caps the parameter at
-     1,000,000,000,000 ugnot (1,000,000 GNOT), and takes nothing when the parameter is empty or
-     the chain names no collector for it.
+     1,000,000,000,000 ugnot (1,000,000 GNOT), and takes nothing when the parameter is empty. A chain
+     that names no collector pays the charge to an address gno derives.
    - `send` of an `m_run` goes from the caller to the caller: the script sees it as the coins
      sent with the call, and nothing leaves the account. The caller must still hold the amount.
    - `max_send` bounds the coins an `m_run` script moves out of the account.
@@ -448,7 +453,8 @@ message:
   a service receives proofs from any signer.
 
 The review is a message review ("Review message to sign on Gno.land", "Sign message on
-Gno.land?", then "Message signed"), never a
+Gno.land?", then "Message signed", or "Message rejected" when the user refuses or the signature
+fails), never a
 transaction review. It shows, in order: "Type" ("Off-chain proof"), "Origin",
 "Purpose", "Chain ID", "Signer" and "Message", the text. There is no sequence, fee, gas or memo to
 show, because they are fixed. The text always comes last, where a long one is paged through without pushing the other fields away. On a Nano the review pages through all of it before the approval. On Stax, Flex and Apex P the review page shows the start of a long text and a "More" button that opens the rest: the whole text is available before the approval, and NBGL does not make the user open it. Its line feeds are
@@ -529,7 +535,8 @@ descriptors) while showing it, and Nano X cannot raise its heap above 16 KiB wit
 stack, so the signing session is also boxed and freed before the review is shown. The other
 devices get a 24 KiB heap (`.cargo/config.toml`). `test_sign_review_near_memory_limit` signs a
 review of 58 fields and 3060 bytes on every device, and `host-tests/tests/rules.rs` lands on each
-limit exactly, but for the length of an import path, which `host-tests/tests/parser.rs` does. Ledger's build always takes the latest `ledger_device_sdk`, so rerun the device
+limit exactly, but for the length of an import path, the depth of the JSON and the length of
+a key, which `host-tests/tests/parser.rs` does. Ledger's build always takes the latest `ledger_device_sdk`, so rerun the device
 test after an SDK bump: the heap a field needs has changed between SDK versions.
 
 Package lists are the one place where the review shows fewer items than exist: for each
@@ -562,7 +569,7 @@ default).
 
 ### Show address
 
-"Show address" on the home screen: the account keypad, the index keypad, then the address and path.
+"Show address" on the home screen: the account keypad, the index keypad, then the address and path, and the page that closes the flow ("Keys and addresses" has the whole procedure).
 
 <p><img src="../tests/standalone/snapshots/stax/test_show_address_accepted/keypad/00001.png" width="96" alt="test_show_address_accepted keypad 1"> <img src="../tests/standalone/snapshots/stax/test_show_address_accepted/keypad/00002.png" width="96" alt="test_show_address_accepted keypad 2"> <img src="../tests/standalone/snapshots/stax/test_show_address_accepted/keypad/00004.png" width="96" alt="test_show_address_accepted keypad 4"> <img src="../tests/standalone/snapshots/stax/test_show_address_accepted/00000.png" width="96" alt="test_show_address_accepted 0"> <img src="../tests/standalone/snapshots/stax/test_show_address_accepted/00001.png" width="96" alt="test_show_address_accepted 1"> <img src="../tests/standalone/snapshots/stax/test_show_address_accepted/00002.png" width="96" alt="test_show_address_accepted 2"></p>
 
@@ -580,7 +587,7 @@ A memo is shown when present, before the fee.
 
 ### Escaped memo
 
-Control characters, non-ASCII text and backslashes are shown as `\xNN` and `\\`, so no two different values look alike.
+Control characters, non-ASCII text and backslashes are shown as `\xNN` and `\\`, so no two different values are shown as the same text.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_clear_memo_escapes/00000.png" width="96" alt="test_sign_clear_memo_escapes 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_memo_escapes/00001.png" width="96" alt="test_sign_clear_memo_escapes 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_memo_escapes/00002.png" width="96" alt="test_sign_clear_memo_escapes 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_memo_escapes/00003.png" width="96" alt="test_sign_clear_memo_escapes 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_memo_escapes/00004.png" width="96" alt="test_sign_clear_memo_escapes 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_memo_escapes/00005.png" width="96" alt="test_sign_clear_memo_escapes 5"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_memo_escapes/00006.png" width="96" alt="test_sign_clear_memo_escapes 6"></p>
 

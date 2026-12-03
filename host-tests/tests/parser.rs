@@ -628,7 +628,37 @@ fn source_scanner_resists_evasion() {
         let (_, addrs) = highlights(&v, &body);
         assert_eq!(addrs, vec![treasurer.to_string(), me.clone()], "{escape}");
     }
+    // An escape that stands for a word's character is part of the word: an
+    // underscore glues, and a letter can be one of the address's own.
+    let untouched = vec![treasurer.to_string(), me.clone()];
+    let listed =
+        |text: &str| highlights(&v, &format!("package tipjar\\nvar x = \\\"{text}\\\"\\n")).1;
+    for glue in ["x5f", "137", "u005f", "U0000005f", "x41"] {
+        assert_eq!(listed(&format!("\\\\{glue}{found}")), untouched, "{glue}");
+        assert_eq!(listed(&format!("{found}\\\\{glue}")), untouched, "{glue}");
+    }
+    for first in ["x67", "147", "u0067", "U00000067"] {
+        let addrs = listed(&format!("\\\\{first}{}", &found[1..]));
+        assert_eq!(addrs[0], found, "{first}");
+    }
+    // A code point beyond ASCII, or an escape cut short, ends the word.
+    for other in ["u00e9", "U0001f600", "xff", "377", "x4", "u00"] {
+        assert_eq!(listed(&format!("\\\\{other}{found}"))[0], found, "{other}");
+    }
+    // Go drops a carriage return from a raw string, so it splits nothing.
+    let (half, rest) = found.split_at(20);
+    let (_, addrs) = highlights(
+        &v,
+        &format!("package tipjar\\nvar x = `{half}\\r{rest}`\\n"),
+    );
+    assert_eq!(addrs[0], found);
+    let (_, addrs) = highlights(
+        &v,
+        &format!("package tipjar\\nvar x = \\\"{half}\\\\r{rest}\\\"\\n"),
+    );
+    assert_eq!(addrs, untouched);
     // An import path too long to show refuses the transaction.
+    assert_eq!(host_tests::tx::source::MAX_IMPORT_LEN, 128);
     let long = "p".repeat(host_tests::tx::source::MAX_IMPORT_LEN + 1);
     let doc = with_render_body(&v, &format!("package tipjar\\nimport \\\"{long}\\\"\\n"));
     assert_eq!(parse(&v.address, &doc).err(), Some(Error::ValueTooLong));
@@ -855,6 +885,35 @@ fn a_key_is_refused_at_the_byte_gno_would_escape() {
     let mut p = Parser::<HostHashes>::new(signer(&v.address));
     assert_eq!(p.feed(&doc.as_bytes()[..at]), Ok(()));
     assert_eq!(p.feed(b"e"), Ok(()));
+
+    // A key holds 32 bytes; the 33rd is refused as it arrives.
+    let mut p = Parser::<HostHashes>::new(signer(&v.address));
+    assert_eq!(p.feed(&doc.as_bytes()[..at - 1]), Ok(()));
+    assert_eq!(p.feed(&[b'k'; 32]), Ok(()));
+    assert_eq!(p.feed(b"k"), Err(Error::UnknownKey));
+}
+
+#[test]
+fn a_file_name_given_twice_is_refused_when_the_second_closes() {
+    let v = vectors();
+    for name in ["addpkg", "run"] {
+        let doc = case(&v, name);
+        let first = doc.find("\"files\":[").unwrap() + "\"files\":[".len();
+        let body = first + "{\"body\":\"".len();
+        let end = first + doc[first..].find("\"}").unwrap() + 2;
+        // The same name again, on a file with another body.
+        let again = format!("{}// again\\n{}", &doc[first..body], &doc[body..end]);
+        let twice = format!("{},{}{}", &doc[..end], again, &doc[end..]);
+        let closes = end + 1 + again.len() - 1;
+        assert!(twice[..closes].ends_with('"'), "{name}");
+        let mut p = Parser::<HostHashes>::new(signer(&v.address));
+        assert_eq!(p.feed(&twice.as_bytes()[..closes - 1]), Ok(()), "{name}");
+        assert_eq!(
+            p.feed(&twice.as_bytes()[closes - 1..closes]),
+            Err(Error::UnsortedFiles),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -1310,4 +1369,63 @@ fn errors_do_not_depend_on_chunking() {
             "chunk {chunk}"
         );
     }
+}
+
+/// A sink that takes anything, so that only the lexer's own limits refuse.
+struct AnySink;
+
+impl host_tests::tx::json::Sink for AnySink {
+    fn begin_object(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn end_object(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn begin_array(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn end_array(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn key(&mut self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn begin_string(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn string_bytes(&mut self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn end_string(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_lexer_stops_at_its_depth_and_key_length() {
+    use host_tests::tx::json::Lexer;
+    let lex = |doc: &str| {
+        let mut lexer = Lexer::new();
+        lexer
+            .feed(doc.as_bytes(), &mut AnySink)
+            .and_then(|()| lexer.finish())
+    };
+    // Eight containers deep, and the ninth refused as it opens.
+    let nested = |depth: usize| {
+        format!(
+            "{{\"k\":{}\"v\"{}}}",
+            "[".repeat(depth - 1),
+            "]".repeat(depth - 1)
+        )
+    };
+    assert_eq!(lex(&nested(8)), Ok(()));
+    assert_eq!(lex(&nested(9)), Err(Error::TooDeep));
+    let mut lexer = Lexer::new();
+    let open = format!("{{\"k\":{}", "[".repeat(7));
+    assert_eq!(lexer.feed(open.as_bytes(), &mut AnySink), Ok(()));
+    assert_eq!(lexer.feed(b"[", &mut AnySink), Err(Error::TooDeep));
+    // A key of 32 bytes, and none of 33.
+    let keyed = |len: usize| format!("{{\"{}\":\"v\"}}", "k".repeat(len));
+    assert_eq!(lex(&keyed(32)), Ok(()));
+    assert_eq!(lex(&keyed(33)), Err(Error::UnknownKey));
 }

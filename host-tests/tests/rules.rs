@@ -469,6 +469,7 @@ fn a_send_has_a_recipient() {
 #[test]
 fn a_denomination_is_at_most_274_bytes() {
     let v = vectors();
+    assert_eq!(rules::MAX_DENOM_LEN, 274);
     let longest = "a".repeat(rules::MAX_DENOM_LEN);
     let too_long = "a".repeat(rules::MAX_DENOM_LEN + 1);
     // As a fee object.
@@ -520,6 +521,7 @@ fn gas_and_chain_id_are_within_gno_limits() {
     );
 
     let chain = r#""chain_id":"test-chain""#;
+    assert_eq!(rules::MAX_CHAIN_ID_LEN, 50);
     let longest = "c".repeat(rules::MAX_CHAIN_ID_LEN);
     let too_long = "c".repeat(rules::MAX_CHAIN_ID_LEN + 1);
     let r = changed(&v, "send", chain, &format!(r#""chain_id":"{longest}""#)).unwrap();
@@ -593,6 +595,7 @@ fn a_session_grant_follows_gno() {
         changed(&v, "create_session", paths, r#""allow_paths":[],"#).err(),
         Some(Error::MissingKey)
     );
+    assert_eq!(rules::MAX_ALLOW_PATHS, 8);
     let r = changed(&v, "create_session", paths, &list(rules::MAX_ALLOW_PATHS)).unwrap();
     assert_eq!(
         r.fields.iter().filter(|f| f.name == "Allowed").count(),
@@ -988,15 +991,8 @@ fn a_session_key_is_not_the_signers_own() {
         .step_by(2)
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
         .collect();
-    // 33 bytes are eleven groups of three, so the base64 has no padding.
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let own: String = key
-        .chunks(3)
-        .flat_map(|g| {
-            let n = (g[0] as usize) << 16 | (g[1] as usize) << 8 | g[2] as usize;
-            [n >> 18, n >> 12 & 63, n >> 6 & 63, n & 63].map(|i| ALPHABET[i] as char)
-        })
-        .collect();
+    assert_eq!(key.len(), 33);
+    let own = base64(&key);
     for name in ["create_session", "revoke_session"] {
         let doc = case(&v, name);
         let (head, tail) = doc
@@ -1266,13 +1262,14 @@ fn signed_numbers_end_at_the_largest_gno_holds() {
         Some(Error::InvalidNumber)
     );
     let expiry = r#""expires_at":"1798761600""#;
-    assert!(changed(
+    let r = changed(
         &v,
         "create_session",
         expiry,
-        &format!(r#""expires_at":"{max}""#)
+        &format!(r#""expires_at":"{max}""#),
     )
-    .is_ok());
+    .unwrap();
+    assert_eq!(value(&r, "Expires"), "292277026596-12-04 15:30:07 UTC");
     assert_eq!(
         changed(
             &v,
@@ -1368,10 +1365,13 @@ fn the_fields_a_file_adds_are_counted_when_its_name_closes() {
         ..deploy.find("],\"sequence\"").unwrap()];
     let files = deploy_msg.find("\"files\":[").unwrap() + "\"files\":[".len();
     let files_end = deploy_msg.find("],\"name\":\"").unwrap();
-    let doc = |imports: usize| {
-        let body: String = (0..imports)
+    let doc_with = |imports: usize, addresses: &[&str]| {
+        let mut body: String = (0..imports)
             .map(|i| format!("import \\\"i{i:02}\\\"\\n"))
             .collect();
+        for address in addresses {
+            body += &format!("var _ = \\\"{address}\\\"\\n");
+        }
         format!(
             "{}{},{}{{\"body\":\"package hello\\n{}\",\"name\":\"a.gno\"}},{{\"body\":\"\",\"name\":\"gnomod.toml\"}}{}{}",
             &call[..start],
@@ -1389,9 +1389,19 @@ fn the_fields_a_file_adds_are_counted_when_its_name_closes() {
         p.feed(&doc.as_bytes()[..closes - 1]).unwrap();
         p.feed(&doc.as_bytes()[closes - 1..closes])
     };
+    let doc = |imports: usize| doc_with(imports, &[]);
     // 43 + 14 imports + the file is 58, the most; one import more is not.
     assert_eq!(fed(&doc(14)), Ok(()));
     assert_eq!(fed(&doc(15)), Err(Error::ReviewTooLarge));
+    // An address takes a field like an import, once however often it occurs.
+    let (a, b) = (
+        "g1jvelajgq7ue8ns4zjj32xvxwkazww89rf6cwuc",
+        "g1cp40l329cp2w8xzgr5v8u2r7nxmjxgq6k0da9d",
+    );
+    assert_eq!(fed(&doc_with(14, &[a])), Err(Error::ReviewTooLarge));
+    assert_eq!(fed(&doc_with(13, &[a])), Ok(()));
+    assert_eq!(fed(&doc_with(13, &[a, a, a])), Ok(()));
+    assert_eq!(fed(&doc_with(13, &[a, b])), Err(Error::ReviewTooLarge));
     // One import fewer leaves a slot for the module file. With all 58
     // spoken for, the package's own name is one too many, at the quote that
     // closes it.

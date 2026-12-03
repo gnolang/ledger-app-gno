@@ -97,7 +97,9 @@ be several times longer where JSON escapes them. The byte of a name or a body
 that passes the limit returns `TX_TOO_LARGE`.
 
 Response: `signature (64)`, which is `R (32) | S (32)` with S in the lower half
-of the group order, over `SHA-256(payload)`. This is the form tm2 verifies.
+of the group order, over `SHA-256(payload)`. This is the form tm2 verifies. The
+nonce is the deterministic one of RFC 6979 with SHA-256, for a transaction and
+a proof alike, so the same payload and path always give the same bytes.
 
 For a transaction the host puts these bytes in the transaction's signature
 together with the compressed public key of the signing path, which
@@ -120,9 +122,14 @@ both sign. The signature goes to the transport of the last chunk, after the
 review.
 What a host does after an answer other than `OK` depends on who answered:
 
-- **The app refused the command.** Any error status from a chunk other than
-  `COMMAND_NOT_ACCEPTED`, any command with a wrong CLA, INS, P1 or P2, and any
-  other instruction close the session. The host starts again at step 1.
+- **The app refused the command.** Any error status the app gives a chunk
+  other than `COMMAND_NOT_ACCEPTED`, any command with a wrong CLA, INS, P1 or
+  P2, and any other instruction close the session. The host starts again at
+  step 1. The next two cases are answers the app did not give; where a status
+  can come from either, the host tells them apart by what it sent:
+  `WRONG_APDU_LENGTH` for a well-formed chunk of 256 bytes or more is the
+  app's, and for a frame whose length byte disagrees with its data, the
+  SDK's.
 - **Nothing was processed.** `COMMAND_NOT_ACCEPTED` (`0x6901`) means nothing
   changed, whether the SDK answered or, during "Show address", the app: the
   host resends the same command after a short delay (see "Busy"), and a
@@ -132,7 +139,10 @@ What a host does after an answer other than `OK` depends on who answered:
   another command waits for its reply (a malformed `B0 01` that has its four
   header bytes still gets `WRONG_APDU_LENGTH` then; one cut short of them gets
   `0x6901`). A locked device answers every command `0x5515`,
-  BOLOS commands included. None of these closes the session.
+  BOLOS commands included. None of these closes the session: once the device
+  is unlocked, or the frame corrected, the host sends the same chunk and goes
+  on. "Quit app" on the device, between two chunks, ends the app and the
+  session like the BOLOS quit command below.
 - **A BOLOS command (CLA `0xB0`).** The SDK answers these before the app sees
   them. Asking for the app's name and version (`B0 01`) leaves a session as it
   is, as do the certificate command (`B0 06`), which the SDK hands to the
@@ -213,8 +223,17 @@ that of the first check to fail, not of the first invalid byte:
   list, and the notices of lists cut short ("and N more", the two warnings).
   A package can therefore pass every file and exceed a review limit at its
   `}`.
+- A ninth message is refused with `TX_TOO_LARGE` when its type closes, not at
+  its `{` (an unknown type is `TX_PARSING_FAIL` first), and a ninth entry of a
+  session's allow-paths with `TX_PARSING_FAIL` when its string closes.
 - The document must be complete when the last chunk has been read. That
   chunk may be empty, after a chunk that ended the document.
+- The review is completed when the last chunk has been read, and can exceed
+  a limit only then: a transaction gains its sequence, its signer, its memo
+  if it has one, its fee, gas and chain ID, and with several messages their
+  "Message N" labels; a proof gains its chain ID and signer. A document sent
+  whole in a chunk that says more follows is therefore acknowledged, and the
+  empty last chunk can return `TX_TOO_LARGE`.
 
 The statuses:
 
@@ -315,8 +334,10 @@ Two things to note:
 
 - The body is hashed separately because amino sorts `body` before `name`, so
   the device sees each body before it knows the file's name.
-- This is not gno's `PackageContentHash`, which also rewrites `gnomod.toml`
-  before hashing. The fingerprint covers the files exactly as sent.
+- This is not gno's `PackageContentHash`, the `pkg_hash` an approval names.
+  gno rewrites `gnomod.toml` first, sorts the files by name, and hashes for
+  each `<len(name)>:<name><len(body)>:<body>`, with the lengths in decimal.
+  The fingerprint covers the files exactly as sent.
 
 `tools/fingerprint` computes it on the host, from the transaction gnokey wrote
 (messages under `msg`) or from the sign bytes (messages under `msgs`). It needs
