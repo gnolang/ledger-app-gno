@@ -118,9 +118,11 @@ the checks gno makes on a message without chain state (`src/tx/rules.rs`):
 - each message's `ValidateBasic`;
 - of `Tx.ValidateBasic`, what a sign doc holds: the gas limit and the fee. Signatures are not
   part of it;
-- three bounds that hold on every chain, whatever its parameters: a gas limit above zero, a
-  package path of at most 256 bytes wherever a message names one, and packages that fit the
-  largest transaction a chain can be set to take;
+- three bounds that hold on every chain, whatever its parameters: a gas limit above zero; a
+  path of at most 256 bytes for a deployment and for the package an `m_call`, an `m_enable_pkg`
+  or an `m_reject_pkg` names (the path in a session's call entry is not limited this way); and
+  packages whose files, decoded, are no larger than the largest transaction a chain can be set
+  to take;
 - tm2's `MemPackage.ValidateBasic`, and of the GnoVM's `ValidateMemPackageAny` the rules about a
   package's name, path and file names;
 - the VM keeper's checks of a deployment's path, files and coins;
@@ -461,9 +463,10 @@ has to be kept for the review:
 - 8,257,536 decoded bytes of file names and bodies over all the packages of a transaction
   (`TX_TOO_LARGE` at the byte beyond). This is `MaxBlockDataBytesLimit` less
   `MaxBlockOverheadBytes`, the most a chain can set as the size of a whole encoded transaction,
-  so a payload over it could never be included; one just under it is still too large for a
-  chain once its envelope is counted. It also keeps the payload far below any length the
-  device's SHA-256 could not hash.
+  which holds these bytes as they are. Packages over it could never be included; packages just
+  under it are still too large for a chain once the rest of the transaction is counted. The
+  sign bytes can be several times longer, where JSON escapes the source, and stay far below any
+  length the device's SHA-256 could not hash.
 - 3072 bytes of review. Each field costs its label, its value as displayed (escapes included)
   and 2 bytes. A value of non-ASCII text displays four characters per byte, as does each space
   shown as `\x20`: the first and last of a value, or of a line of a proof's text, and one that

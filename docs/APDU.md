@@ -82,12 +82,15 @@ chunk of up to 265 bytes does. A longer one does not fit the SDK's receive
 buffer and is refused there: the host treats it as a chunk whose arrival it
 cannot know, and starts again at step 1.
 
-What the device keeps is bounded, and so, through gno's own limits, is the
-payload: the file names and bodies of all the packages of a transaction,
-decoded, are at most 8,257,536 bytes together (8 MiB less 128 KiB, the largest
-transaction a gno chain can be set to take, envelope included), and every
-other value is short. A larger payload returns `TX_TOO_LARGE` at the byte
-that passes the limit.
+What the device keeps is bounded, and so is the payload: the file names and
+bodies of all the packages of a transaction are at most 8,257,536 bytes
+together, counted decoded, and every other value is short. The number is
+8 MiB less 128 KiB, the largest encoded transaction a gno chain can be set to
+take. An encoded transaction holds these bytes as they are, so this is a lower
+bound on its size, not its size: packages just under the limit are refused by
+any chain once the rest of the transaction is counted, and the sign bytes can
+be several times longer where JSON escapes them. The byte of a name or a body
+that passes the limit returns `TX_TOO_LARGE`.
 
 Response: `signature (64)`, which is `R (32) | S (32)` with S in the lower half
 of the group order, over `SHA-256(payload)`. This is the form tm2 verifies.
@@ -124,10 +127,11 @@ during a review or a status page, a refused frame, a BOLOS reply) are sent
 without that check, so a host that receives no answer cannot conclude the app
 has stopped: it starts again at step 1.
 
-The app also exits if the device's own hashing or key derivation fails in a
-way the SDK reports as an internal error. The SDK then tries to answer
-`0xE000` before exiting. A host that receives it reopens the app and starts
-again at step 1.
+The app also exits if the device's own hashing fails, which the app cannot go
+on from. The SDK's panic handler then tries to answer `0xE000` before exiting:
+a host that receives it reopens the app and starts again at step 1. A failed
+key derivation is different: it returns `KEY_DERIVE_FAIL`, and the app stays
+open.
 
 #### What is refused, and with which status
 

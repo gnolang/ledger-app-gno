@@ -224,44 +224,16 @@ pub fn check_name_matches_path(name: &[u8], path: &[u8]) -> Result<(), Error> {
     check(!is_version_suffix(before) && name == before)
 }
 
-/// The function of an `m_call`: Go's `token.IsIdentifier`, so not a keyword,
-/// not starting with a digit, and letters, digits and `_` only; and exported,
-/// so starting with an uppercase letter, as the VM requires of a name called
-/// from outside its package. ASCII is checked exactly. Other characters pass
+/// The function of an `m_call`: Go's `token.IsIdentifier`, so letters, digits
+/// and `_` only; and exported, so starting with an uppercase letter, as the VM
+/// requires of a name called from outside its package. That leaves out the
+/// names starting with a digit and Go's keywords, all in lowercase. ASCII is checked exactly. Other characters pass
 /// unclassified, since telling Unicode letters apart needs tables the device
 /// does not carry.
 pub fn check_function_name(name: &[u8]) -> Result<(), Error> {
-    const KEYWORDS: [&[u8]; 25] = [
-        b"break",
-        b"case",
-        b"chan",
-        b"const",
-        b"continue",
-        b"default",
-        b"defer",
-        b"else",
-        b"fallthrough",
-        b"for",
-        b"func",
-        b"go",
-        b"goto",
-        b"if",
-        b"import",
-        b"interface",
-        b"map",
-        b"package",
-        b"range",
-        b"return",
-        b"select",
-        b"struct",
-        b"switch",
-        b"type",
-        b"var",
-    ];
     check(
         !name.is_empty()
             && (name[0].is_ascii_uppercase() || !name[0].is_ascii())
-            && !KEYWORDS.contains(&name)
             && name
                 .iter()
                 .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii()),

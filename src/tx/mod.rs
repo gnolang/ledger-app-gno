@@ -759,7 +759,6 @@ impl<H: Hashes> Parser<H> {
     /// fingerprint, and keeps what the review shows about it, charged before
     /// it is stored.
     fn end_file_name(&mut self, name: &[u8]) -> Result<(), Error> {
-        self.count_package_bytes(name.len())?;
         let signer = self.signer;
         let pkg = self.package.as_mut().ok_or(Error::Syntax)?;
         let prev = &pkg.prev_name[..pkg.prev_name_len];
@@ -1259,6 +1258,9 @@ impl<H: Hashes> Sink for Parser<H> {
                 };
                 if self.value.len() + bytes.len() > limit {
                     return Err(Error::ValueTooLong);
+                }
+                if leaf == Leaf::FileName {
+                    self.count_package_bytes(bytes.len())?;
                 }
                 self.value.extend_from_slice(bytes);
                 Ok(())

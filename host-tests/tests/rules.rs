@@ -178,7 +178,7 @@ fn a_call_targets_a_realm_and_a_function() {
         rules::check_function_name,
         &["Render", "CreateThread2", "X", "X_1", "Ünï", "ünï"],
         &[
-            "", "1x", "A-b", "A b", "A.b", "F()", "func", "type", "go",
+            "", "1x", "A-b", "A b", "A.b", "F()", "func", "type", "go", "Func ",
             // Not exported, so no call from outside the realm reaches it.
             "render", "x", "_x", "_X",
         ],
@@ -336,7 +336,27 @@ fn a_package_fits_the_largest_transaction_a_chain_takes() {
         p.feed(&chunk).unwrap();
     }
     assert_eq!(limit % chunk.len(), 0);
+    let mut at_limit = Parser::<HostHashes>::new(signer);
+    at_limit.feed(&doc.as_bytes()[..body]).unwrap();
+    for _ in 0..limit / chunk.len() {
+        at_limit.feed(&chunk).unwrap();
+    }
     assert_eq!(p.feed(b"a"), Err(Error::ReviewTooLarge));
+    // So is a file name, at its first byte past the limit and not at its end.
+    assert_eq!(at_limit.feed(b"\",\"name\":\""), Ok(()));
+    assert_eq!(at_limit.feed(b"a"), Err(Error::ReviewTooLarge));
+
+    // The bytes counted are decoded ones: a body of ampersands, each six
+    // bytes in the payload, passes although its payload is over the limit.
+    let ampersands = limit / 5;
+    let escaped = format!(
+        "{}{}{}",
+        &doc[..body],
+        "\\u0026".repeat(ampersands),
+        &doc[body + doc[body..].find("\",\"name\"").unwrap()..]
+    );
+    assert!(escaped.len() > limit);
+    assert!(parse(&v.address, &escaped).is_ok());
 }
 
 #[test]
@@ -848,17 +868,22 @@ fn a_transaction_pays_a_fee() {
         Some(Error::InvalidNumber)
     );
     assert!(changed(&v, "send", gas, r#""gas":"1""#).is_ok());
-    // It is refused when the first message opens, before any of it is read.
-    let doc = case(&v, "send").replacen(fee, free, 1);
-    let opened =
-        doc.find(r#""@type":"/bank.MsgSend""#).unwrap() + r#""@type":"/bank.MsgSend""#.len();
-    let signer: [u8; encoding::ADDRESS_LEN] = v.address.as_bytes().try_into().unwrap();
-    let mut p = Parser::<HostHashes>::new(signer);
-    assert_eq!(p.feed(&doc.as_bytes()[..opened - 1]), Ok(()));
-    assert_eq!(
-        p.feed(&doc.as_bytes()[opened - 1..opened]),
-        Err(Error::InvalidCoins)
-    );
+    // Both are refused when the first message's type closes, before any of
+    // the message is read.
+    for (doc, err) in [
+        (case(&v, "send").replacen(fee, free, 1), Error::InvalidCoins),
+        (
+            case(&v, "send").replacen(gas, r#""gas":"0""#, 1),
+            Error::InvalidNumber,
+        ),
+    ] {
+        let opened =
+            doc.find(r#""@type":"/bank.MsgSend""#).unwrap() + r#""@type":"/bank.MsgSend""#.len();
+        let signer: [u8; encoding::ADDRESS_LEN] = v.address.as_bytes().try_into().unwrap();
+        let mut p = Parser::<HostHashes>::new(signer);
+        assert_eq!(p.feed(&doc.as_bytes()[..opened - 1]), Ok(()));
+        assert_eq!(p.feed(&doc.as_bytes()[opened - 1..opened]), Err(err));
+    }
 }
 
 #[test]
