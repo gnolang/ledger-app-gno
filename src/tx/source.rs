@@ -4,7 +4,7 @@
 //!
 //! This is a single-pass Go tokenizer, just precise enough to tell code from
 //! comments and string literals. It never fails: a file that is not valid Go
-//! yields meaningless highlights, and the chain rejects it anyway. Only `.gno`
+//! yields meaningless highlights, and the chain refuses to compile it. Only `.gno`
 //! files the chain executes count (see [`executes`]).
 
 use alloc::vec::Vec;

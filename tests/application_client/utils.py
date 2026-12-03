@@ -10,7 +10,8 @@ VECTORS_FILE = Path(__file__).parent.parent / "vectors" / "sign_docs.json"
 
 
 def load_vectors() -> dict:
-    """Signature payloads rendered by upstream gno; see tools/vectors."""
+    """The payloads tools/vectors writes: transactions rendered and signed by
+    upstream gno, and sign-data documents the tool renders and gno signs."""
     with open(VECTORS_FILE, encoding="utf-8") as f:
         return json.load(f)
 

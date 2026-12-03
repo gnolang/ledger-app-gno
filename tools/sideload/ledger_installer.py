@@ -132,7 +132,10 @@ def read_verified_apdus(app: AppEntry, app_name: str) -> list[bytes]:
     try:
         return parse_install_script(content, app_name)
     except ScriptError as e:
-        raise InstallerError(f"The app file {app.apdu_path.name} is malformed ({e}). Nothing was sent to the device.") from e
+        raise InstallerError(
+            f"The app file {app.apdu_path.name} is malformed ({e}). "
+            "The secure channel was not opened and no loader command was sent."
+        ) from e
 
 
 def device_name(target_id: int) -> str:

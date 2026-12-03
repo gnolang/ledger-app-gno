@@ -16,7 +16,8 @@ proofs, for Nano X, Nano S+, Stax, Flex and Apex P.
   message is reviewed whole through the blind-signing flow.
 * Signs off-chain proofs of address control, the sign-data document of
   [gnolang/gno#6322](https://github.com/gnolang/gno/pull/6322), showing the requesting origin, the
-  purpose and the whole text, as a message that can never be a transaction.
+  purpose and the text, as a message that can never be a transaction. A long text is paged
+  through on a Nano and opened in full with "More" on a touch device.
 * Package deployment (`m_addpkg`) and scripts (`m_run`) carry source code that cannot be shown on
   a device. They are off by default and, once enabled under Settings > Packages, are signed
   through Ledger's blind-signing flow with a package fingerprint to compare with the one
@@ -151,8 +152,9 @@ The script first deletes any installed "Gno.land" app, then loads the new one. I
 unplugged in between, the old app is gone: reconnect and run the script again.
 
 The functional tests expect the Speculos seed and the emulator's navigation. On a real device,
-with another seed, every test that signs or sends a vector fails, most of them on the vector's
-signer (`TX_WRONG_SIGNER`), as do those that compare a key, an address or a screen.
+with another seed, the tests that expect a signature, a known key or address, or a screen
+that shows one, fail. A test that expects a refusal passes or fails by which check runs first:
+the vectors name the Speculos account as signer, so most get `TX_WRONG_SIGNER` instead.
 
 #### For end users: standalone installer
 
@@ -183,8 +185,9 @@ but reference screens:
 * The build for all five devices in the
   [ledger-app-builder](https://github.com/LedgerHQ/ledger-app-builder) image, then the Ragger
   suite on each (see [tests/](tests/)).
-* The host-side parser tests, a check that `tests/vectors/sign_docs.json` is what the pinned
-  gno produces, the tests of `tools/fingerprint` against `tests/vectors/fingerprints.json`, and
+* The host-side parser tests, a check that `tests/vectors/sign_docs.json` is what `tools/vectors`
+  writes with the pinned gno (which renders the transactions and signs every payload; the tool
+  renders the two proofs), the tests of `tools/fingerprint` against `tests/vectors/fingerprints.json`, and
   the tests of the installer bundle script.
 * CodeQL analysis (`security-and-quality` queries) of the Rust sources, workflows and test client.
 * ClusterFuzzLite fuzzing of the parser, signature conversion and source scanner: 5 minutes on a

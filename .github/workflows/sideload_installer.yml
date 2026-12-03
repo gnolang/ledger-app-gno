@@ -225,7 +225,18 @@ jobs:
             echo "${out}" >&2
             exit 1
           }
+          # A tag of this form that was made a regular release is not this
+          # workflow's to delete.
+          require_prerelease() {
+            local prerelease
+            prerelease=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$1" --jq .prerelease)
+            if [[ "${prerelease}" != "true" ]]; then
+              echo "::error::$1 is not a pre-release; it is left as it is" >&2
+              exit 1
+            fi
+          }
           if release_exists "${PUBLISH_TAG}"; then
+            require_prerelease "${PUBLISH_TAG}"
             gh release delete "${PUBLISH_TAG}" --cleanup-tag --yes --repo "${GITHUB_REPOSITORY}"
           fi
           cat > notes.md <<EOF

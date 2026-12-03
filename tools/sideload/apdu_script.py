@@ -1,21 +1,25 @@
 """Structure checks of the `.apdu` install script that `cargo ledger build` writes.
 
-The script is one hex-encoded APDU per line. Each carries one loader command, whose first data byte
-is its opcode: the script deletes the installed app by name, creates the new one, loads its segments
-and ends with the commit, which is what makes the app usable. Each segment is a select, the load
-commands that carry the program, a flush and a CRC check. A load holds a 2-byte offset and a chunk;
-the CRC check holds a 2-byte offset, the 4-byte length of the segment and a 2-byte CRC. Standard library only, so the bundler, the
-installer and their tests share it.
+The script is one APDU per line, in lowercase hexadecimal, each line ended by a line feed. Each
+carries one loader command, whose first data byte is its opcode: the script deletes the installed app
+by name, creates the new one, loads its segments and ends with the commit, which is what makes the app
+usable. Each segment is a select, the load commands that carry the program, a flush and a CRC check. A
+load holds a 2-byte offset and a chunk; the CRC check holds a 2-byte offset, the 4-byte length of the
+segment and a 2-byte CRC. Standard library only, so the bundler, the installer and their tests share
+it.
 """
 
 import re
 
 APDU_HEADER_LEN = 5
 LENGTH_OFFSET = 4
+# CLA, INS, P1 and P2 of every loader command.
+LOADER_HEADER = bytes([0xE0, 0x00, 0x00, 0x00])
 
 # Loader opcodes, as ledgerblue's `HexLoader` sends them.
 OP_SELECT_SEGMENT = 0x05
 OP_LOAD = 0x06
+OP_FLUSH = 0x07
 OP_CRC = 0x08
 OP_COMMIT = 0x09
 OP_CREATE_APP = 0x0B
@@ -24,6 +28,10 @@ OP_DELETE_APP = 0x0C
 OFFSET_LEN = 2
 SEGMENT_LENGTH_LEN = 4
 CRC_OPERANDS_LEN = OFFSET_LEN + SEGMENT_LENGTH_LEN + 2
+# Operand sizes of the commands whose size is fixed. The creation holds a 1-byte API level and five
+# 4-byte fields: code, data and install parameter lengths, flags and boot offset. The commit is unsigned.
+OPERANDS_LEN = {OP_SELECT_SEGMENT: 4, OP_FLUSH: 0, OP_CRC: CRC_OPERANDS_LEN, OP_COMMIT: 0, OP_CREATE_APP: 21}
+HEX_LINE = re.compile(rb"([0-9a-f]{2})+")
 SEGMENTS = re.compile(rb"(\x05\x06+\x07\x08)+")
 
 
@@ -33,11 +41,10 @@ class ScriptError(ValueError):
 
 def parse_install_script(content: bytes, app_name: str) -> list[bytes]:
     """Return the APDUs of the install script of `app_name`, refusing a malformed or incomplete one or another app's."""
-    try:
-        lines = content.decode("ascii").splitlines()
-        apdus = [bytes.fromhex(line) for line in lines if line.strip()]
-    except ValueError:
-        raise ScriptError("a line is not hexadecimal") from None
+    lines = content.split(b"\n")
+    if lines.pop() != b"" or not all(HEX_LINE.fullmatch(line) for line in lines):
+        raise ScriptError("its lines are not all lowercase hexadecimal bytes ended by a line feed")
+    apdus = [bytes.fromhex(line.decode()) for line in lines]
 
     for number, apdu in enumerate(apdus, start=1):
         if len(apdu) <= APDU_HEADER_LEN:
@@ -46,6 +53,10 @@ def parse_install_script(content: bytes, app_name: str) -> list[bytes]:
             raise ScriptError(
                 f"command {number} declares {apdu[LENGTH_OFFSET]} data bytes and holds {len(apdu) - APDU_HEADER_LEN}"
             )
+        if apdu[:LENGTH_OFFSET] != LOADER_HEADER:
+            raise ScriptError(f"command {number} does not have the loader's header")
+        if OPERANDS_LEN.get(apdu[APDU_HEADER_LEN], len(apdu) - APDU_HEADER_LEN - 1) != len(apdu) - APDU_HEADER_LEN - 1:
+            raise ScriptError(f"command {number} has operands of the wrong size")
 
     opcodes = [apdu[APDU_HEADER_LEN] for apdu in apdus]
     if opcodes[:2] != [OP_DELETE_APP, OP_CREATE_APP]:
@@ -65,7 +76,7 @@ def parse_install_script(content: bytes, app_name: str) -> list[bytes]:
             loaded += len(operands) - OFFSET_LEN
         elif opcode == OP_CRC:
             length = operands[OFFSET_LEN : OFFSET_LEN + SEGMENT_LENGTH_LEN]
-            if len(operands) != CRC_OPERANDS_LEN or any(operands[:OFFSET_LEN]) or int.from_bytes(length, "big") != loaded:
+            if any(operands[:OFFSET_LEN]) or int.from_bytes(length, "big") != loaded:
                 raise ScriptError(f"command {number} does not check the {loaded} bytes loaded in its segment")
     name = app_name.encode()
     if apdus[0][APDU_HEADER_LEN:] != bytes([OP_DELETE_APP, len(name)]) + name:

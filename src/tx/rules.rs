@@ -131,7 +131,19 @@ fn is_gno_name(s: &[u8]) -> bool {
     !s.is_empty() && !after_separator
 }
 
-/// `Re_gnoUserPkgPath`: `domain.tld/<letter>/name[/name...]`. Returns the
+/// A label of a chain's domain, as `ASCIIDomain` of
+/// `gno.land/pkg/sdk/vm/params.go` and `Re_domain` both allow it: 1 to 63
+/// lowercase letters, digits and `-`, the `-` not at either end.
+fn is_domain_label(label: &[u8]) -> bool {
+    const MAX_LABEL: usize = 63;
+    label.len() <= MAX_LABEL
+        && all(label, |c| lower_or_digit(c) || c == b'-')
+        && label[0] != b'-'
+        && label[label.len() - 1] != b'-'
+}
+
+/// `Re_gnoUserPkgPath`: `domain.tld/<letter>/name[/name...]`, under a domain
+/// a chain can have, since a package lives under its chain's. Returns the
 /// letter, which tells a realm (`r`) from a pure package (`p`), and the
 /// number of names.
 fn user_path(path: &[u8]) -> Option<(u8, usize)> {
@@ -143,7 +155,7 @@ fn user_path(path: &[u8]) -> Option<(u8, usize)> {
     let tld = labels.next()?;
     let mut subdomains = 0;
     for label in labels {
-        if !all(label, |c| lower_or_digit(c) || c == b'-') {
+        if !is_domain_label(label) {
             return None;
         }
         subdomains += 1;
@@ -211,17 +223,30 @@ fn is_version_suffix(s: &[u8]) -> bool {
     }
 }
 
-/// `ValidatePkgNameMatchesPath`: a deployed package is named after the last
-/// element of its path, or after the one before a version suffix. Two version
+/// The name `ValidatePkgNameMatchesPath` gives the package deployed at a
+/// path: its last element, or the one before a version suffix. Two version
 /// suffixes in a row are refused.
-pub fn check_name_matches_path(name: &[u8], path: &[u8]) -> Result<(), Error> {
+fn package_name_at(path: &[u8]) -> Result<&[u8], Error> {
     let mut elements = path.rsplit(|&c| c == b'/');
     let last = elements.next().unwrap_or(&[]);
     if !is_version_suffix(last) {
-        return check(name == last);
+        return Ok(last);
     }
     let before = elements.next().ok_or(Error::InvalidValue)?;
-    check(!is_version_suffix(before) && name == before)
+    check(!is_version_suffix(before))?;
+    Ok(before)
+}
+
+/// `ValidatePkgNameMatchesPath`: a deployed package is named after its path.
+pub fn check_name_matches_path(name: &[u8], path: &[u8]) -> Result<(), Error> {
+    check(name == package_name_at(path)?)
+}
+
+/// A path at which a package can await approval: one a deployment may have,
+/// whose package would have a name gno accepts.
+pub fn check_parked_path(path: &[u8]) -> Result<(), Error> {
+    check_deploy_path(path)?;
+    check_package_name(package_name_at(path)?)
 }
 
 /// The function of an `m_call`: Go's `token.IsIdentifier`, so letters, digits

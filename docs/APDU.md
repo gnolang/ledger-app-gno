@@ -17,7 +17,9 @@ bytes of data.
 
 Any other P1 or P2 returns `WRONG_P1P2`, any other INS `INS_NOT_SUPPORTED`, and
 any other CLA `CLA_NOT_SUPPORTED`. These are the app's answers. While the device
-is locked or busy, the SDK answers first, whatever the command (see "Busy").
+is locked, or another command waits for its reply, the SDK answers first; during
+"Show address" the app answers `0x6901` before it looks at the instruction (see
+"Busy").
 
 ### Derivation path
 
@@ -75,7 +77,7 @@ The device tells them apart by the payload itself, so both use the same chunks:
 
 The payload's length is not limited by the device's memory: the device hashes
 and parses it as it streams. A chunk may be empty, but an empty payload is not a document and is
-refused with `TX_PARSING_FAIL` at the last chunk. A chunk of more than 255
+refused with `TX_PARSING_FAIL` at the last chunk. In an open session, a chunk of more than 255
 bytes, which only an extended-length APDU can carry, returns
 `WRONG_APDU_LENGTH` and closes the session when it reaches the app, which a
 chunk of up to 265 bytes does. A longer one does not fit the SDK's receive
@@ -94,6 +96,11 @@ that passes the limit returns `TX_TOO_LARGE`.
 
 Response: `signature (64)`, which is `R (32) | S (32)` with S in the lower half
 of the group order, over `SHA-256(payload)`. This is the form tm2 verifies.
+
+For a transaction the host puts these bytes in the transaction's signature
+together with the compressed public key of the signing path, which
+`GET_PUBLIC_KEY` returns: gno refuses a signature that comes without its key,
+even for an account whose key is already on chain.
 
 #### When a session closes
 
@@ -114,7 +121,8 @@ than `OK` depends on who answered:
   BOLOS commands included. None of these closes the session.
 - **A BOLOS command (CLA `0xB0`).** The SDK answers these before the app sees
   them. Asking for the app's name and version (`B0 01`) leaves a session as it
-  is, as does a BOLOS instruction the SDK does not know, answered `0x6E01`.
+  is, as do the certificate command (`B0 06`), which the operating system
+  answers, and a BOLOS instruction the SDK does not know, answered `0x6E01`.
   The quit command (`B0 A7`), sent between two chunks, exits the app, and
   the session with it: after the app is opened again the host starts at
   step 1.
@@ -150,6 +158,10 @@ that of the first check to fail, not of the first invalid byte:
 - A string value's length is checked as its bytes arrive: the chunk that
   holds the 513th decoded byte of a memo, or the 257th of a file name, is
   refused, wherever the value ends. Its content is checked when it closes.
+- The fee and the gas limit are checked where they are read, before the memo
+  and the messages: a zero or malformed amount and an invalid denomination
+  when their strings close, a second fee coin at its opening `{`, and a gas
+  limit over `2^60 - 1` at its closing quote.
 - What depends on the kind of document waits for the first message's type: a
   transaction's chain ID of at most 50 bytes, its fee and its gas limit, which
   is not zero, and those fixed
@@ -229,7 +241,9 @@ The 513th byte of any of the three returns `TX_TOO_LARGE`; an `origin` over
 
 The review is of a message, not of a transaction. It shows, in order: the type
 ("Off-chain proof"), the origin, the purpose, the chain ID, the signing address
-and the whole text. The Packages setting does not apply. The response is the
+and the text, never truncated: a Nano pages through it, and a touch device
+shows the start of a long one with a "More" button that opens the rest. The
+Packages setting does not apply. The response is the
 same 64-byte signature. The host puts it, base64-encoded, in the proof:
 
 ```json
@@ -283,8 +297,12 @@ holds a message without an `@type`, holds an `m_addpkg` or `m_run` whose
 package is missing, malformed or without files, or holds no such message at
 all. It also fails if it cannot write its output. A package must have exactly
 the keys `files`, `name`, `path` and optionally `type`, and a file `body` and
-`name`; a repeated key is refused, as is text that is not valid UTF-8 or holds
-an unpaired surrogate escape, which a JSON reader would otherwise replace. A
+`name`. The tool reads the message list, each message's type and the packages:
+in those objects a repeated key is refused, and in the strings it reads there
+(types, package names and paths, file names and bodies) an unpaired surrogate
+escape, which a JSON reader would otherwise replace. The whole input must be
+valid UTF-8. The rest of the document (fee, memo, other fields of a message)
+is not examined. A
 path that is empty, or holds a double quote, a backslash or anything but
 printable ASCII, is printed as a quoted string.
 

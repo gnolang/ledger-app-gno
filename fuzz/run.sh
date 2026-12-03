@@ -18,9 +18,9 @@ copy="$(mktemp -d)"
 trap 'rm -rf "${copy}"' EXIT
 
 mkdir -p "${copy}/tests" "${work}"
-cp -R "${repo}/src" "${repo}/host-tests" "${repo}/fuzz" "${copy}/"
-cp -R "${repo}/tests/vectors" "${copy}/tests/"
-rm -rf "${copy}/fuzz/work" "${copy}/host-tests/target"
+# Build products and the corpus stay behind: they are large and not sources.
+tar -C "${repo}" --exclude=./fuzz/work --exclude=./host-tests/target -cf - \
+  ./src ./host-tests ./fuzz ./tests/vectors | tar -C "${copy}" -xf -
 
 python3 "${repo}/fuzz/make_corpus.py" "${repo}" "${work}/corpus"
 args=(-max_total_time="${seconds}" -artifact_prefix="${work}/")

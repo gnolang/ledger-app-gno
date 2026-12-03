@@ -91,6 +91,8 @@ class InstallTest(unittest.TestCase):
         with self.assertRaises(ledger_installer.InstallerError) as raised:
             self.install(script, checksum)
         self.assertIn(message, str(raised.exception))
+        if "checksum" not in message:
+            self.assertIn("The secure channel was not opened and no loader command was sent.", str(raised.exception))
         self.assertEqual(self.dongle.sent, [ledger_installer.GET_DEVICE_INFO_APDU])
         self.secure_channel.assert_not_called()
 
@@ -113,6 +115,15 @@ class InstallTest(unittest.TestCase):
         lines = install_script().splitlines()
         self.assert_nothing_sent("\n".join([*lines[:4], *lines[5:]]) + "\n", "command 5 does not load bytes right after")
 
+    def test_script_with_malformed_commands_is_not_sent(self) -> None:
+        lines = install_script().splitlines()
+        select_without_address = "\n".join([*lines[:2], "e00000000105", *lines[3:]]) + "\n"
+        self.assert_nothing_sent(select_without_address, "command 3 has operands of the wrong size")
+        short_create = "\n".join([lines[0], "e0000000030b0000", *lines[2:]]) + "\n"
+        self.assert_nothing_sent(short_create, "command 2 has operands of the wrong size")
+        wrong_header = "\n".join([*lines[:3], "e1" + lines[3][2:], *lines[4:]]) + "\n"
+        self.assert_nothing_sent(wrong_header, "command 4 does not have the loader's header")
+
     def test_script_of_another_app_is_not_sent(self) -> None:
         self.assert_nothing_sent(install_script(app_name="Bitcoin"), "does not delete the app named 'Gno.land'")
 
@@ -122,7 +133,7 @@ class InstallTest(unittest.TestCase):
         self.assert_nothing_sent("\n".join(lines) + "\n", "declares 4 data bytes and holds 3")
 
     def test_script_that_is_not_hexadecimal_is_not_sent(self) -> None:
-        self.assert_nothing_sent(install_script() + "zz\n", "not hexadecimal")
+        self.assert_nothing_sent(install_script() + "zz\n", "not all lowercase hexadecimal")
 
     def test_script_with_a_wrong_checksum_is_not_sent(self) -> None:
         checksum = hashlib.sha256(install_script(2).encode()).hexdigest()

@@ -207,11 +207,63 @@ fn a_call_targets_a_realm_and_a_function() {
 fn approvals_name_a_package() {
     let v = vectors();
     let path = r#""pkg_path":"gno.land/r/demo/hello""#;
+    // Only a path a deployment can have: nothing else awaits an approval.
     for name in ["enable_pkg", "reject_pkg"] {
+        for to in [
+            "",
+            "/",
+            "hello",
+            "gno.land/e/demo/hello",
+            "gno.land/r/demo/hello_test",
+            "-gno.land/r/demo/hello",
+            // No package can have the name these paths give it.
+            "gno.land/r/demo/my-pkg",
+            "gno.land/r/demo/x",
+            "gno.land/r/demo/hello/v2/v3",
+        ] {
+            assert_eq!(
+                changed(&v, name, path, &format!(r#""pkg_path":"{to}""#)).err(),
+                Some(Error::InvalidValue),
+                "{name} {to:?}"
+            );
+        }
+        for to in ["gno.land/p/demo/hello", "gno.land/r/my-org/hello/v2"] {
+            let r = changed(&v, name, path, &format!(r#""pkg_path":"{to}""#)).unwrap();
+            assert_eq!(value(&r, "Package"), to, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_package_lives_under_a_domain_a_chain_can_have() {
+    let label = "a".repeat(63);
+    for (domain, ok) in [
+        ("gno.land", true),
+        ("a-b.c-d.land", true),
+        ("9.land", true),
+        (&format!("{label}.land")[..], true),
+        (&format!("a{label}.land")[..], false),
+        ("-gno.land", false),
+        ("gno-.land", false),
+        ("a.-b.land", false),
+        ("a..land", false),
+        (".land", false),
+        ("gno.l", false),
+        ("gno.l4nd", false),
+    ] {
+        for kind in ["r", "p"] {
+            let path = format!("{domain}/{kind}/demo");
+            assert_eq!(
+                rules::check_deploy_path(path.as_bytes()).is_ok(),
+                ok,
+                "{path}"
+            );
+        }
+        let realm = format!("{domain}/r/demo");
         assert_eq!(
-            changed(&v, name, path, r#""pkg_path":"""#).err(),
-            Some(Error::InvalidValue),
-            "{name}"
+            rules::check_realm_path(realm.as_bytes()).is_ok(),
+            ok,
+            "{realm}"
         );
     }
 }
@@ -345,6 +397,37 @@ fn a_package_fits_the_largest_transaction_a_chain_takes() {
     // So is a file name, at its first byte past the limit and not at its end.
     assert_eq!(at_limit.feed(b"\",\"name\":\""), Ok(()));
     assert_eq!(at_limit.feed(b"a"), Err(Error::ReviewTooLarge));
+
+    // Where a name passes both its own limit and the transaction's, the
+    // one it passes first is reported, however the name is chunked.
+    let name_limit = rules::MAX_NAME_LEN;
+    let start = |room: usize| {
+        let mut p = Parser::<HostHashes>::new(signer);
+        p.feed(&doc.as_bytes()[..body]).unwrap();
+        let fill = limit - room;
+        for _ in 0..fill / chunk.len() {
+            p.feed(&chunk).unwrap();
+        }
+        p.feed(&chunk[..fill % chunk.len()]).unwrap();
+        p.feed(b"\",\"name\":\"").unwrap();
+        p
+    };
+    for (room, err) in [
+        (name_limit - 6, Error::ReviewTooLarge),
+        (name_limit, Error::ValueTooLong),
+        (name_limit + 1, Error::ValueTooLong),
+    ] {
+        let long = vec![b'a'; name_limit + 1];
+        // In one chunk, byte by byte, and split just before the first limit.
+        assert_eq!(start(room).feed(&long), Err(err), "{room}");
+        let mut p = start(room);
+        let bytewise = long.iter().find_map(|b| p.feed(&[*b]).err());
+        assert_eq!(bytewise, Some(err), "{room}");
+        let mut p = start(room);
+        let cut = room.min(name_limit);
+        assert_eq!(p.feed(&long[..cut]), Ok(()), "{room}");
+        assert_eq!(p.feed(&long[cut..]), Err(err), "{room}");
+    }
 
     // The bytes counted are decoded ones: a body of ampersands, each six
     // bytes in the payload, passes although its payload is over the limit.

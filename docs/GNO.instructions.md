@@ -112,7 +112,9 @@ A transaction holds 1 to 8 messages (the 8 is the device's limit).
 
 ### What the device checks
 
-The device signs only what the chain could execute as shown. Beyond the exact bytes, it applies
+The device aims to sign only what a chain could execute as shown. Short of the chain's state it
+cannot be sure: a one-gas transaction and a package of exactly the size limit pass its checks
+and fail on any chain. Beyond the exact bytes, it applies
 the checks gno makes on a message without chain state (`src/tx/rules.rs`):
 
 - each message's `ValidateBasic`;
@@ -150,7 +152,9 @@ still be refused by the chain for those reasons.
   equal the address derived on the device, since this app only signs for its own account.
   Transactions that combine several signers are therefore refused.
 - Coin strings must be valid tm2 `Coins`: each coin an amount from 1 to `2^63 - 1` followed by its
-  denom, coins separated by `,`, denoms in strictly ascending order (so no duplicates). A denom is
+  denom, coins separated by `,`, denoms in strictly ascending order (so no duplicates). gno
+  takes at most 256 coins in one string; the device's 512-byte limit on a value allows 102 at
+  most. A denom is
   3 to 274 bytes (`MaxDenomLength`): a lowercase letter or `/`, then lowercase letters, digits and
   `_ . : / -`. `ugnot` amounts are shown as GNOT (1 GNOT = 1,000,000 ugnot) using integer
   arithmetic only. Other denoms keep their amount and name, with a space between, and coins are
@@ -159,7 +163,9 @@ still be refused by the chain for those reasons.
   checksum other than the all-zero address.
 - `m_call`: `pkg_path` is a realm path as gno's `IsRealmPath` defines it and not an internal one
   (`IsInternalPath`). A realm path is `domain.tld/r/name[/name...]`: a domain of one or more
-  labels of lowercase letters, digits and `-`, a top-level domain of 2 to 63 lowercase letters,
+  labels of 1 to 63 lowercase letters, digits and `-`, none starting or ending with `-` (a
+  package lives under its chain's domain, which gno's `ASCIIDomain` holds to that), a
+  top-level domain of 2 to 63 lowercase letters,
   and names that start with a lowercase letter and continue in lowercase letters and digits, with
   single `_` or `-` only between two of them. With more than one name it does not end in `_test`.
   The path is at most 256 bytes, as no package has a longer one. `func` is a Go identifier, not
@@ -181,8 +187,9 @@ still be refused by the chain for those reasons.
   the whole run. Absent, the chain refuses every such send in a live transaction, shown as "None
   (cannot send coins)". gno lifts the cap in one case only: a run without `max_send` replayed
   from a past chain's history, at a block height above zero. Present, it is a valid, non-empty coin set, shown in full.
-- `m_enable_pkg` and `m_reject_pkg`: `pkg_path` is not empty, which is all gno's `ValidateBasic`
-  asks of it, and at most 256 bytes, since no package can be parked at a longer path.
+- `m_enable_pkg` and `m_reject_pkg`: gno's `ValidateBasic` only asks that `pkg_path` is not
+  empty. The device asks for a path an `m_addpkg` may have (see "Package fields"), since only a
+  deployment parks a package for approval.
 - `m_enable_pkg` alone has `pkg_hash` and `pkg_height`; in an `m_reject_pkg` they are unknown
   keys. `pkg_hash` is exactly 64 lowercase hex characters and is shown in full: it is the
   `PackageContentHash` the approver is vouching for. `pkg_height` is shown, with a warning when it
@@ -365,7 +372,7 @@ message:
 - **`data`** is the text the user reads: non-empty UTF-8 with no control character other than the
   line feed, and neither U+2028 nor U+2029 (JSON encoders disagree on those). It is at most 512
   bytes, the device's limit for a displayed value. A longer one returns `TX_TOO_LARGE`, since a
-  proof must be over words the user saw in full.
+  proof must be over words the device can show in full.
 - **`origin`** names the requesting service, in the spelling gno accepts, so that a web origin
   has one spelling and no two look alike on screen. It is at most 256 bytes and reads
   `scheme://host` or `scheme://host:port`, with nothing after:
@@ -375,7 +382,8 @@ message:
     four decimal numbers from 0 to 255 without leading zeros; or an IPv6 address in brackets, in
     lowercase hex in its shortest form (RFC 5952), without a zone, a dotted tail or the
     IPv4-mapped prefix. A name whose last label is a number, in decimal or `0x` hex, must be
-    such an IPv4 address;
+    such an IPv4 address, and a last label of `0x` alone counts as a number, so `https://a.0x`
+    is refused;
   - the port is a decimal from 1 to 65535 without leading zeros, and is refused when it is the
     default of its scheme: 80 for `http` and `ws`, 443 for `https` and `wss`. Other schemes have
     no default here.
@@ -418,7 +426,7 @@ The review is a message review ("Review message to sign on Gno.land", "Sign mess
 Gno.land?", then "Message signed"), never a
 transaction review. It shows, in order: "Type" ("Off-chain proof"), "Origin",
 "Purpose", "Chain ID", "Signer" and "Message", the text. There is no sequence, fee, gas or memo to
-show, because they are fixed. The text always comes last, where a long one is paged through without pushing the other fields away. Its line feeds are
+show, because they are fixed. The text always comes last, where a long one is paged through without pushing the other fields away. On a Nano the review pages through all of it before the approval. On Stax, Flex and Apex P the review page shows the start of a long text and a "More" button that opens the rest: the whole text is available before the approval, and NBGL does not make the user open it. Its line feeds are
 shown as `\n`. As in every displayed value, a backslash is shown as `\\` and each non-ASCII byte as
 `\xNN`, so a right-to-left override is shown and never acts. So is a space the screen would not
 let the user count: the first or last of a line, or one that follows another. The text

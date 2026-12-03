@@ -5,7 +5,16 @@ their message and reviews them as a message, never as a transaction.
 """
 
 import pytest
-from application_client.gno_command_sender import Errors, GnoCommandSender
+from application_client.gno_command_sender import (
+    CLA,
+    MAX_APDU_LEN,
+    P1,
+    P2,
+    Errors,
+    GnoCommandSender,
+    InsType,
+    split_message,
+)
 from application_client.gno_response_unpacker import unpack_sign_tx_response
 from application_client.utils import (
     check_signature_validity,
@@ -138,10 +147,24 @@ def test_sign_data_with_a_transaction_message(backend):
     send = sign_bytes(VECTORS, "send")
     send_msg = send[send.index(b'"msgs":[') + len(b'"msgs":[') : send.index(b'],"sequence"')]
     client = GnoCommandSender(backend)
-    for msgs in (proof_msg + b"," + send_msg, send_msg + b"," + proof_msg, proof_msg + b"," + proof_msg):
+    for msgs in (proof_msg + b"," + send_msg, proof_msg + b"," + proof_msg):
         with pytest.raises(ExceptionRAPDU) as e:
             client.sign_tx_no_ui(PATH, proof[:msgs_start] + msgs + proof[msgs_end:])
         assert e.value.status == Errors.SW_TX_PARSING_FAIL
+
+    # A proof after a send, in the send's own paid transaction: the send is
+    # taken, and the chunk that closes the proof's type is refused.
+    end = send.index(b'],"sequence"')
+    payload = send[:end] + b"," + proof_msg + send[end:]
+    proof_type = payload.index(MESSAGE_TYPE) + len(MESSAGE_TYPE)
+    client.sign_tx_start(PATH)
+    for chunk in split_message(payload[: proof_type - 1], MAX_APDU_LEN):
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=chunk)
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(
+            cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=payload[proof_type - 1 : proof_type]
+        )
+    assert e.value.status == Errors.SW_TX_PARSING_FAIL
 
 
 # Two-byte characters are the widest on screen, at four characters a byte.

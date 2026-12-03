@@ -36,7 +36,8 @@ three numbers from 0 to 255 and no suffix, since `GET_VERSION` reports one byte 
 - Off-chain proofs of address control: the sign-data document of gnolang/gno#6322
   (`sign/MsgSignData`, the format of that change's `gnokey sign-data` and `verify-data`) is signed
   through `SIGN_TX` and reviewed as a message, showing the type, the origin, the purpose, the
-  chain ID, the signing address and the whole text.
+  chain ID, the signing address and the text, paged through on a Nano and opened in full with
+  "More" on a touch device.
 
 ### Security
 
@@ -50,15 +51,18 @@ three numbers from 0 to 255 and no suffix, since `GET_VERSION` reports one byte 
   deployed without a `gnomod.toml` of at most 4096 bytes, or that sends coins to a pure package. Two checks are applied in part: a function name's non-ASCII
   characters are not classified, and a session key is not checked to be a point of the curve.
 - A space the screen would not let the user count, at either end of a value or after another
-  space, is shown as `\x20`, so no two values display alike.
+  space, is shown as `\x20`, so no two values of a field display alike.
 - `max_deposit` must be empty (chain default) or a single `ugnot` coin. This is the device's rule,
   narrower than gno's, so that the cap shown is the one the chain applies.
 - Review text whose length the payload sets is charged against its budget before its displayed
   form is rendered or kept, so hostile payloads are refused instead of exhausting the heap.
   Before the charge a value sits only in bounded scratch space.
-- A transaction's gas limit is not zero, a path a message names is at most 256 bytes, a called
-  function is exported, and the packages of a transaction fit the largest transaction a gno
-  chain can take (8,257,536 bytes of file names and bodies).
+- A transaction's gas limit is not zero. A called function is exported. The path of a
+  deployment, and the one an `m_call`, `m_enable_pkg` or `m_reject_pkg` names, is at most 256
+  bytes and under a domain a chain can have; an approval or a rejection names a path a
+  deployment can have. The file names and bodies of a transaction's packages are at most
+  8,257,536 decoded bytes, the largest encoded transaction a gno chain can be set to take;
+  those bytes are a lower bound on the size of the transaction that carries them.
 - A signing session closes on any command the app refuses and on any other instruction. The one
   exception is the busy answer during "Show address", which processes nothing and leaves a
   session as it is. A chunk is at most 255 bytes.

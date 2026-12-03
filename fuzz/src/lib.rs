@@ -5,14 +5,16 @@ use serde_json::Value;
 /// The address the gno vectors are signed with, so seeds pass the signer check.
 pub const SIGNER: &[u8; 40] = b"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf";
 
-/// Re-encodes a JSON value the way gno does: Go's `encoding/json`, keys in
-/// their existing order, no whitespace. A sign doc the device accepts must be
-/// byte for byte this encoding of itself.
+/// Re-encodes a JSON value the way gno does: Go's `encoding/json`, keys
+/// sorted bytewise at every level, no whitespace. A sign doc the device
+/// accepts must be byte for byte this encoding of itself.
 pub fn go_json(v: &Value, out: &mut String) {
     match v {
         Value::Object(map) => {
             out.push('{');
-            for (i, (k, v)) in map.iter().enumerate() {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+            for (i, (k, v)) in entries.into_iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
@@ -74,4 +76,18 @@ pub fn chunks<'a>(data: &'a [u8], sizes: &[u8]) -> Vec<&'a [u8]> {
         i += 1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_sorted_at_every_level() {
+        let reordered = r#"{"b":"1","a":{"z":"2","y":["3",{"d":"4","c":"5"}]}}"#;
+        let mut out = String::new();
+        go_json(&serde_json::from_str(reordered).unwrap(), &mut out);
+        assert_eq!(out, r#"{"a":{"y":["3",{"c":"5","d":"4"}],"z":"2"},"b":"1"}"#);
+        assert_ne!(out, reordered);
+    }
 }

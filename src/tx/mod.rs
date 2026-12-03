@@ -554,10 +554,8 @@ impl<H: Hashes> Parser<H> {
                 self.push_display("Function", &v, rank::FUNC)?;
             }
             Leaf::PkgTarget => {
-                // No package has an empty path or one over gno's limit.
-                if v.is_empty() || v.len() > rules::MAX_NAME_LEN {
-                    return Err(Error::InvalidValue);
-                }
+                // Only a deployment parks a package for approval.
+                rules::check_parked_path(&v)?;
                 self.push_display("Package", &v, rank::PKG_PATH)?;
             }
             Leaf::ExpiresAt => {
@@ -1256,11 +1254,15 @@ impl<H: Hashes> Sink for Parser<H> {
                     Leaf::FileName => MAX_FILE_NAME_LEN,
                     _ => MAX_VALUE_LEN,
                 };
-                if self.value.len() + bytes.len() > limit {
-                    return Err(Error::ValueTooLong);
-                }
+                let room = limit - self.value.len();
                 if leaf == Leaf::FileName {
-                    self.count_package_bytes(bytes.len())?;
+                    // Whichever limit a byte passes first is reported, however
+                    // the bytes are split into chunks.
+                    let counted = bytes.len().min(room);
+                    self.count_package_bytes(counted)?;
+                }
+                if bytes.len() > room {
+                    return Err(Error::ValueTooLong);
                 }
                 self.value.extend_from_slice(bytes);
                 Ok(())

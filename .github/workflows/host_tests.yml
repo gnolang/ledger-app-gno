@@ -38,6 +38,11 @@ jobs:
         working-directory: fuzz
       - run: cargo test
         working-directory: host-tests
+      # The fuzz oracles' own tests. The crate is built from a copy outside
+      # the tree, where the device's cargo config does not apply.
+      - run: |
+          cp -R src host-tests fuzz "${RUNNER_TEMP}/"
+          cd "${RUNNER_TEMP}/fuzz" && cargo test --lib
 
   vectors:
     name: Vectors match upstream gno

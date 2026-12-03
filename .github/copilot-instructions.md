@@ -33,7 +33,7 @@ pytest tests/standalone/ --tb=short -v --device nanosp    # nanosp | nanox | sta
 ## Critical Constraints
 
 - `#![no_std]`: use `alloc::{vec::Vec, string::String, format}`, never `std::`.
-- Treat every APDU byte as untrusted. Fail closed: reject, never truncate a value or assume one. The two defined exceptions are in `docs/GNO.instructions.md`: a package's lists are cut at a stated length with the rest announced, and an absent `omitempty` field is shown as what its absence means.
+- Treat every APDU byte as untrusted. Fail closed: reject, never truncate a value or assume one. `docs/GNO.instructions.md` defines the only exceptions: a package's lists are cut at a stated length with the rest announced, and three absent `omitempty` fields are shown as what their absence means (`max_send` of a run, `spend_limit` of a session, and `spend_period` when there is a limit). Other absent fields (`args`, a package's `type`, `spend_period` without a limit) show nothing.
 - Signing always goes through a review screen. `GET_PUBLIC_KEY` shows the address only when the host asks for confirmation (`P1 = 0x01`); with `P1 = 0x00` it returns the key silently, so a client that promises the user verified an address must use the confirmed mode.
 - The only blind-signing path is package messages behind the "Packages" setting.
 - Python tests build payloads from named values or the shared vectors, not raw hex literals. The exception is a deliberately malformed frame.

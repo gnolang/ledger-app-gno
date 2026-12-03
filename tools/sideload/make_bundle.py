@@ -15,7 +15,6 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Iterable
 from pathlib import Path
 
 try:
@@ -27,6 +26,8 @@ except ModuleNotFoundError as e:
 from apdu_script import ScriptError, parse_install_script
 
 MANIFEST_NAME = "manifest.json"
+# The installer deletes the app of this name from the device, to install and to uninstall.
+APP_NAME = "Gno.land"
 MANIFEST_SCHEMA = 1
 MANIFEST_KEYS = {"schema", "app_name", "app_version", "source", "apps"}
 ENTRY_KEYS = {"device", "target_id", "api_level", "sdk_version", "app_hash", "apdu_file", "apdu_sha256"}
@@ -57,7 +58,10 @@ def read_elf_metadata(elf_path: Path) -> dict[str, str] | None:
             section = elf.get_section_by_name(f"ledger.{name}")
             if section is None:
                 return None
-            metadata[name] = section.data().decode("utf-8").strip()
+            try:
+                metadata[name] = section.data().decode("utf-8").strip()
+            except UnicodeDecodeError:
+                raise SystemExit(f"{elf_path}: section ledger.{name} is not valid UTF-8") from None
         return metadata
 
 
@@ -83,16 +87,20 @@ def check_target(device: str, target_id: str) -> None:
         raise SystemExit(f"Unsupported target {device} ({target_id}). Supported targets: {supported}")
 
 
-def bundle_files(directory: Path) -> set[str] | None:
-    """Return the file names of the bundle in `directory`, none for an empty one, or None if it holds anything else."""
+def bundle_files(directory: Path) -> dict[str, str] | None:
+    """Return the SHA-256 expected of each file of the bundle in `directory`, or None if it holds anything else.
+
+    An empty directory has no file. A script is expected to have the checksum the manifest records.
+    """
     content = list(directory.iterdir())
     if not content:
-        return set()
+        return {}
     manifest_path = directory / MANIFEST_NAME
     if manifest_path.is_symlink() or not manifest_path.is_file():
         return None
     try:
-        manifest = json.loads(manifest_path.read_bytes())
+        manifest_bytes = manifest_path.read_bytes()
+        manifest = json.loads(manifest_bytes)
     except ValueError:
         return None
     if not isinstance(manifest, dict) or manifest.keys() != MANIFEST_KEYS or manifest["schema"] != MANIFEST_SCHEMA:
@@ -100,18 +108,23 @@ def bundle_files(directory: Path) -> set[str] | None:
     entries = manifest["apps"]
     if not isinstance(entries, list) or not all(isinstance(entry, dict) and entry.keys() == ENTRY_KEYS for entry in entries):
         return None
-    expected = {MANIFEST_NAME} | {entry["apdu_file"] for entry in entries if isinstance(entry["apdu_file"], str)}
-    if {path.name for path in content} != expected or any(path.is_symlink() or not path.is_file() for path in content):
+    if not all(isinstance(entry["apdu_file"], str) and isinstance(entry["apdu_sha256"], str) for entry in entries):
+        return None
+    expected = {entry["apdu_file"]: entry["apdu_sha256"] for entry in entries}
+    expected[MANIFEST_NAME] = hashlib.sha256(manifest_bytes).hexdigest()
+    if {path.name for path in content} != expected.keys() or any(path.is_symlink() or not path.is_file() for path in content):
         return None
     return expected
 
 
-def remove_files(directory: Path, names: Iterable[str]) -> None:
-    """Remove `names` from `directory`, then the directory if nothing else is in it."""
-    for name in names:
-        with contextlib.suppress(OSError):
-            (directory / name).unlink()
+def remove_files(directory: Path, digests: dict[str, str]) -> None:
+    """Remove `directory` if it holds exactly files with these SHA-256, and otherwise nothing of it."""
     try:
+        paths = [directory / name for name in digests]
+        if not all(not p.is_symlink() and hashlib.sha256(p.read_bytes()).hexdigest() == digests[p.name] for p in paths):
+            raise OSError
+        for path in paths:
+            path.unlink()
         directory.rmdir()
     except OSError:
         print(f"Left {directory} in place: it holds files this tool did not write", file=sys.stderr)
@@ -132,7 +145,7 @@ def replace_bundle(out_dir: Path, files: dict[str, bytes]) -> None:
     work_dir = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.", dir=out_dir.parent))
     staged = work_dir / "new"
     previous = work_dir / "old"
-    previous_files: set[str] | None = None
+    previous_files: dict[str, str] | None = None
     moved_aside = False
     installed = False
     try:
@@ -162,7 +175,7 @@ def replace_bundle(out_dir: Path, files: dict[str, bytes]) -> None:
         if installed and previous_files is not None:
             remove_files(previous, previous_files)
         if staged.is_dir():
-            remove_files(staged, files)
+            remove_files(staged, {name: hashlib.sha256(content).hexdigest() for name, content in files.items()})
         with contextlib.suppress(OSError):
             work_dir.rmdir()
 
@@ -184,6 +197,8 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
     if len(names) != 1:
         raise SystemExit(f"Refusing to mix different apps or versions in one bundle: {sorted(names)}")
     app_name, app_version = names.pop()
+    if app_name != APP_NAME:
+        raise SystemExit(f"Refusing to bundle {app_name!r}: this tool packages the app named {APP_NAME!r}")
 
     entries: list[dict[str, str]] = []
     files: dict[str, bytes] = {}

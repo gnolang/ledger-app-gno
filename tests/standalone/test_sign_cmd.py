@@ -350,6 +350,11 @@ OWN_KEY = base64.b64encode(PUBKEY)
         # Approving or rejecting nothing.
         ("enable_pkg", b'"pkg_path":"gno.land/r/demo/hello"', b'"pkg_path":""'),
         ("reject_pkg", b'"pkg_path":"gno.land/r/demo/hello"', b'"pkg_path":""'),
+        # Or a package at a path no deployment can have.
+        ("enable_pkg", b'"pkg_path":"gno.land/r/demo/hello"', b'"pkg_path":"hello"'),
+        ("reject_pkg", b'"pkg_path":"gno.land/r/demo/hello"', b'"pkg_path":"/"'),
+        # A domain no chain can have.
+        ("call", b'"pkg_path":"gno.land/r/demo/boards"', b'"pkg_path":"-gno.land/r/demo/boards"'),
         # A session without allow-paths, with an unknown one, or a period over 30 days.
         ("create_session", b'"allow_paths":["vm/exec:gno.land/r/demo/boards"],', b""),
         ("create_session", b'"vm/exec:gno.land/r/demo/boards"', b'"vm/add_package"'),
@@ -478,6 +483,23 @@ def test_sign_empty_payload(backend):
         client.sign_tx_no_ui(PATH, b"")
     assert e.value.status == Errors.SW_TX_PARSING_FAIL
     assert_session_closed(backend, b"{}")
+
+
+def test_sign_with_empty_chunks(backend, scenario_navigator):
+    """A chunk may be empty, in the middle of a payload and as the last chunk
+    after one that ended the document. The one in the middle is acknowledged
+    with no data, and the last returns gno's signature."""
+    name = "send"
+    payload = sign_bytes(VECTORS, name)
+    half = len(payload) // 2
+    client = GnoCommandSender(backend)
+    client.sign_tx_start(PATH)
+    for chunk in (payload[:half], b"", payload[half:]):
+        response = backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=chunk)
+        assert response.data == b""
+    with backend.exchange_async(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=b""):
+        scenario_navigator.review_approve(do_comparison=False)
+    assert_signed(name, unpack_sign_tx_response(backend.last_async_response.data))
 
 
 def extended_apdu(ins: int, p1: int, p2: int, data: bytes) -> bytes:

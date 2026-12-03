@@ -48,9 +48,10 @@ docker run --rm "${mounts[@]}" ghcr.io/ledgerhq/ledger-app-builder/ledger-app-de
 
 The suite is written for Speculos. It compares screens, drives buttons and touches through the
 emulator, and expects the keys of the Speculos seed, which the vectors are signed with. On a real
-device, with another seed, every test that signs or sends a vector fails, most of them on the
-vector's signer, as do those that compare a key, an address or a screen, and the reviews wait
-for a person.
+device, with another seed, the tests that expect a signature, a known key or address, or a
+screen that shows one, fail; a test that expects a refusal passes or fails by which check runs
+first, since the vectors name the Speculos account as signer; and the reviews wait for a
+person.
 
 The `packages_enabled` fixture toggles the Packages setting before a test and again after it. It
 expects the setting off and the home screen showing when the test starts, as on a fresh Speculos,

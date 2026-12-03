@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import struct
 import sys
 import tempfile
 import types
@@ -34,6 +35,8 @@ except ModuleNotFoundError:
 
 import make_bundle
 
+read_elf_metadata = make_bundle.read_elf_metadata
+
 ELF_NAME = "app-gno"
 TARGET_IDS = {"nanos2": "0x33100004", "stax": "0x33200004", "flex": "0x33300004", "apex_p": "0x33400004"}
 LOCAL = {"ref": "local", "commit": "", "official": False}
@@ -48,7 +51,7 @@ def install_script(marker: int = 1, app_name: str = "Gno.land") -> str:
     """A minimal install script: delete, create, one segment of three loads, the first holding `marker`, commit."""
     commands = [
         apdu(0x0C, len(app_name), *app_name.encode()),
-        apdu(0x0B, 0, 0),
+        apdu(0x0B, *struct.pack(">BIIIII", 27, 0x100, 0x24, 0x40, 0, 1)),
         apdu(0x05, 0, 0, 0, 0),
         apdu(0x06, 0, 0, marker, 0x11),
         apdu(0x06, 0, 2, 0x22, 0x33),
@@ -361,6 +364,56 @@ class MakeBundleTest(unittest.TestCase):
         self.assertEqual(snapshot(work_dir), {"old/notes.txt": b"keep me"})
         self.assertIn(str(work_dir / "old"), stderr.getvalue())
 
+    def test_listed_file_replaced_in_the_retired_bundle_is_kept(self) -> None:
+        nanos2 = add_build(self.target_dir, "nanosplus", "nanos2", "0x33100004")
+        self.bundle(LOCAL)
+        (nanos2 / f"{ELF_NAME}.apdu").write_text(install_script(2))
+        real_rename = Path.rename
+
+        for replaced in ("nanos2.apdu", "manifest.json"):
+            with self.subTest(replaced=replaced):
+
+                def rename(path: Path, target: Path, replaced: str = replaced) -> Path:
+                    if path.name == "new":
+                        (path.parent / "old" / replaced).write_text("mine")
+                    return real_rename(path, target)
+
+                with mock.patch.object(Path, "rename", rename), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    self.bundle(LOCAL)
+                (work_dir,) = (p for p in self.out_dir.parent.iterdir() if p != self.out_dir)
+                kept = snapshot(work_dir)
+                self.assertEqual(sorted(kept), ["old/manifest.json", "old/nanos2.apdu"])
+                self.assertEqual(kept[f"old/{replaced}"], b"mine")
+                self.assertIn(str(work_dir / "old"), stderr.getvalue())
+                for path in sorted(work_dir.rglob("*"), reverse=True):
+                    path.rmdir() if path.is_dir() else path.unlink()
+                work_dir.rmdir()
+
+    def test_another_app_is_refused(self) -> None:
+        stax = add_build(self.target_dir, "stax", "stax", "0x33200004", script=install_script(app_name="Bitcoin")) / ELF_NAME
+        stax.write_text(stax.read_text().replace("Gno.land", "Bitcoin"))
+        self.assert_refused(LOCAL, "this tool packages the app named 'Gno.land'")
+        self.assertFalse(self.out_dir.exists())
+
+    def test_elf_section_that_is_not_text_is_refused(self) -> None:
+        class Section:
+            def data(self) -> bytes:
+                return b"\xff"
+
+        class FakeELFFile:
+            def __init__(self, stream: object) -> None:
+                pass
+
+            def get_section_by_name(self, name: str) -> Section:
+                return Section()
+
+        elf_path = add_build(self.target_dir, "stax", "stax", "0x33200004") / ELF_NAME
+        with (
+            mock.patch.object(make_bundle, "read_elf_metadata", read_elf_metadata),
+            mock.patch.object(make_bundle, "ELFFile", FakeELFFile),
+        ):
+            self.assert_refused(LOCAL, f"{elf_path}: section ledger.target is not valid UTF-8")
+
     def test_script_of_another_app_is_refused(self) -> None:
         add_build(self.target_dir, "stax", "stax", "0x33200004", script=install_script(app_name="Bitcoin"))
         self.assert_refused(LOCAL, "does not delete the app named 'Gno.land'")
@@ -403,12 +456,24 @@ class MakeBundleTest(unittest.TestCase):
             "not a complete install script": lines[0] + "\n",
             "declares 4 data bytes and holds 3": "\n".join([*lines[:3], "e000000004060000", *lines[4:]]) + "\n",
             "declares 1 data bytes and holds 2": "\n".join([*lines[:-1], "e0000000010900"]) + "\n",
-            "not hexadecimal": "\n".join([*lines[:-1], "zz"]) + "\n",
+            "not all lowercase hexadecimal": "\n".join([*lines[:-1], "zz"]) + "\n",
+            "not all lowercase hexadecimal bytes": "\n".join([*lines[:3], "", *lines[3:]]) + "\n",
+            "not all lowercase hexadecimal bytes ended": "\n".join([lines[0][:2] + " " + lines[0][2:], *lines[1:]]) + "\n",
+            "are not all lowercase hexadecimal": "\n".join([lines[0].upper(), *lines[1:]]) + "\n",
+            "lines are not all lowercase hexadecimal": "\r\n".join(lines) + "\r\n",
+            "its lines are not all lowercase hexadecimal": "\n".join(lines),
+            "its lines are not all": "\n".join([*lines[:-1], lines[-1] + "0"]) + "\n",
             "shorter than a header and an opcode": "\n".join([*lines[:-1], "e000000000", lines[-1]]) + "\n",
             "does not start by deleting": "\n".join(lines[1:]) + "\n",
             "does not load whole segments": "\n".join([*lines[:2], lines[-1]]) + "\n",
             "does not load whole segments between": "\n".join([*lines[:3], *lines[6:]]) + "\n",
             "does not load whole segments between the": "\n".join([*lines[:6], lines[-1]]) + "\n",
+            "command 3 has operands of the wrong size": "\n".join([*lines[:2], apdu(0x05), *lines[3:]]) + "\n",
+            "command 2 has operands of the wrong size": "\n".join([lines[0], apdu(0x0B, 0, 0), *lines[2:]]) + "\n",
+            "command 7 has operands of the wrong size": "\n".join([*lines[:6], apdu(0x07, 0), *lines[7:]]) + "\n",
+            "command 9 has operands of the wrong size": "\n".join([*lines[:8], apdu(0x09, 1, 0)]) + "\n",
+            "command 4 does not have the loader's header": "\n".join([*lines[:3], "e1" + lines[3][2:], *lines[4:]]) + "\n",
+            "command 1 does not have the loader's header": "\n".join(["e00100" + lines[0][6:], *lines[1:]]) + "\n",
             "command 5 does not load bytes right after": "\n".join([*lines[:4], *lines[5:]]) + "\n",
             "command 6 does not load bytes right after": "\n".join([*lines[:5], apdu(0x06, 0, 4), *lines[6:]]) + "\n",
             "command 8 does not check the 6 bytes": "\n".join([*lines[:7], apdu(0x08, 0, 0, 0, 0, 0, 5, 0xAB, 0xCD), lines[8]])
@@ -417,7 +482,7 @@ class MakeBundleTest(unittest.TestCase):
                 [*lines[:7], apdu(0x08, 0, 2, 0, 0, 0, 6, 0xAB, 0xCD), lines[8]]
             )
             + "\n",
-            "command 8 does not check the 6 bytes loaded in": "\n".join([*lines[:7], apdu(0x08, 0, 0, 0, 6), lines[8]]) + "\n",
+            "command 8 has operands of the wrong size": "\n".join([*lines[:7], apdu(0x08, 0, 0, 0, 6), lines[8]]) + "\n",
             "does not load whole segments between the creation": "\n".join([*lines, *lines[2:]]) + "\n",
             "does not start": "",
         }

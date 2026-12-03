@@ -19,7 +19,7 @@ png = "0.18"
 
 [features]
 default = ["ledger_device_sdk/nano_nbgl"]
-debug = ["ledger_device_sdk/debug"]
+debug = ["ledger_device_sdk/debug", "ledger_device_sdk/log_debug"]
 
 [package.metadata.ledger]
 curve = ["secp256k1"]
