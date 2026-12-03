@@ -87,7 +87,10 @@ mod tests {
         let reordered = r#"{"b":"1","a":{"z":"2","y":["3",{"d":"4","c":"5"}]}}"#;
         let mut out = String::new();
         go_json(&serde_json::from_str(reordered).unwrap(), &mut out);
-        assert_eq!(out, r#"{"a":{"y":["3",{"c":"5","d":"4"}],"z":"2"},"b":"1"}"#);
+        assert_eq!(
+            out,
+            r#"{"a":{"y":["3",{"c":"5","d":"4"}],"z":"2"},"b":"1"}"#
+        );
         assert_ne!(out, reordered);
     }
 }
