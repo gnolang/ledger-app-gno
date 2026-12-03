@@ -12,9 +12,7 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import sys
-import tempfile
 from pathlib import Path
 
 try:
@@ -23,24 +21,15 @@ try:
 except ModuleNotFoundError as e:
     raise SystemExit("Missing dependency 'pyelftools'. Install it with: python3 -m pip install pyelftools") from e
 
-from apdu_script import APP_NAME, ScriptError, parse_install_script
+from apdu_script import APP_HASH, APP_NAME, SIDELOAD_TARGETS, ScriptError, check_target, parse_install_script
 
 MANIFEST_NAME = "manifest.json"
-STAGED_NAME = "bundle"
 MANIFEST_SCHEMA = 1
-# The app hash `cargo ledger build` writes, which the device shows during the installation.
-APP_HASH = re.compile(rb"[0-9a-f]{64}\n")
+# Whether files can be created relative to an open directory, which only POSIX systems offer.
+DIR_FD_SUPPORTED = hasattr(os, "O_DIRECTORY") and os.open in os.supports_dir_fd and os.listdir in os.supports_fd
 METADATA_SECTIONS = ("target", "target_id", "app_name", "app_version", "api_level", "sdk_version")
 # The Nano X OS rejects apps loaded outside Ledger Live.
 SIDELOAD_UNSUPPORTED_TARGETS = {"nanox"}
-# `ledger.target` and `ledger.target_id` of the devices an app can be sideloaded on. The installer
-# picks a script by target ID alone, so a bundle holds each ID at most once, under its own name.
-SIDELOAD_TARGETS = {
-    "nanos2": 0x33100004,  # Nano S Plus
-    "stax": 0x33200004,
-    "flex": 0x33300004,
-    "apex_p": 0x33400004,
-}
 
 
 def read_elf_metadata(elf_path: Path) -> dict[str, str] | None:
@@ -73,59 +62,40 @@ def find_apps(target_dir: Path) -> list[tuple[Path, dict[str, str]]]:
     return apps
 
 
-def check_target(device: str, target_id: str) -> None:
-    """Refuse a target that is not one of `SIDELOAD_TARGETS`, name and ID together."""
-    try:
-        numeric_id = int(target_id, 16)
-    except ValueError:
-        raise SystemExit(f"Invalid target ID {target_id!r} for {device}") from None
-    if SIDELOAD_TARGETS.get(device) != numeric_id:
-        supported = ", ".join(f"{name} ({value:#010x})" for name, value in SIDELOAD_TARGETS.items())
-        raise SystemExit(f"Unsupported target {device} ({target_id}). Supported targets: {supported}")
-
-
-def discard_staged(work_dir: Path, written: list[Path]) -> None:
-    """Remove the files this run wrote in its own work directory, then the directory if nothing else is in it."""
-    for path in written:
-        with contextlib.suppress(OSError):
-            path.unlink()
-    try:
-        (work_dir / STAGED_NAME).rmdir()
-        work_dir.rmdir()
-    except OSError:
-        print(f"Left {work_dir} in place: it is not empty", file=sys.stderr)
-
-
 def write_bundle(out_dir: Path, files: dict[str, bytes]) -> None:
-    """Write `files` into `out_dir`, which must be absent or an empty directory. Nothing that exists is replaced."""
+    """Create `files` in `out_dir`, which must be absent or an empty directory.
+
+    The directory is opened once and every file is created exclusively through that descriptor, so no
+    existing file is opened or replaced and no file lands in another directory. Nothing is ever removed:
+    a failure leaves what was written.
+    """
+    if not DIR_FD_SUPPORTED:
+        raise SystemExit("make_bundle.py needs Linux or macOS: this system cannot create files relative to an open directory")
     # Not `resolve()`, which would follow a symlink given as the output.
     out_dir = Path(os.path.abspath(out_dir))
-    if out_dir.is_symlink() or (os.path.lexists(out_dir) and (not out_dir.is_dir() or any(out_dir.iterdir()))):
-        raise SystemExit(
-            f"Refusing to write into {out_dir}: it is not an empty directory. Remove the old bundle or choose another directory"
-        )
-
+    refusal = f"Refusing to write into {out_dir}: it is not an empty directory. Remove the old bundle or choose another directory"
     out_dir.parent.mkdir(parents=True, exist_ok=True)
-    work_dir = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.", dir=out_dir.parent))
-    staged = work_dir / STAGED_NAME
-    written: list[Path] = []
+    with contextlib.suppress(FileExistsError):
+        out_dir.mkdir()
     try:
-        staged.mkdir()
-        for name, content in files.items():
-            written.append(staged / name)
-            written[-1].write_bytes(content)
-    except BaseException:
-        discard_staged(work_dir, written)
-        raise
+        dir_fd = os.open(out_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise SystemExit(refusal) from None
     try:
-        # `rmdir` removes only an empty directory, and the rename fails on anything that took its place.
-        if os.path.lexists(out_dir):
-            out_dir.rmdir()
-        staged.rename(out_dir)
-    except OSError as e:
-        raise SystemExit(f"Could not move the bundle to {out_dir} ({e}). It is complete in {staged}") from None
-    with contextlib.suppress(OSError):
-        work_dir.rmdir()
+        if os.listdir(dir_fd):
+            raise SystemExit(refusal)
+        try:
+            for name, content in files.items():
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(content)
+        except BaseException as e:
+            raise SystemExit(
+                f"Could not write the bundle ({e!r}). {out_dir} holds an incomplete bundle, which the installer "
+                f"refuses because {MANIFEST_NAME} is written last: remove that directory yourself"
+            ) from None
+    finally:
+        os.close(dir_fd)
 
 
 def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) -> dict:
@@ -152,7 +122,10 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
     files: dict[str, bytes] = {}
     for elf_path, metadata in apps:
         device = metadata["target"]
-        check_target(device, metadata["target_id"])
+        try:
+            check_target(device, metadata["target_id"])
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
         apdu_src = elf_path.with_suffix(".apdu")
         hash_src = elf_path.with_suffix(".sha256")
         for required in (apdu_src, hash_src):
@@ -167,8 +140,8 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
             parse_install_script(files[apdu_name], app_name)
         except ScriptError as e:
             raise SystemExit(f"{apdu_src} is not a complete install script: {e}") from None
-        app_hash = hash_src.read_bytes()
-        if not APP_HASH.fullmatch(app_hash):
+        app_hash = hash_src.read_bytes().decode("ascii", "replace")
+        if not (app_hash.endswith("\n") and APP_HASH.fullmatch(app_hash[:-1])):
             raise SystemExit(f"{hash_src} does not hold a SHA-256 in lowercase hexadecimal and a line feed")
         entries.append(
             {
@@ -176,7 +149,7 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
                 "target_id": metadata["target_id"],
                 "api_level": metadata["api_level"],
                 "sdk_version": metadata["sdk_version"],
-                "app_hash": app_hash.decode().strip(),
+                "app_hash": app_hash[:-1],
                 "apdu_file": apdu_name,
                 "apdu_sha256": hashlib.sha256(files[apdu_name]).hexdigest(),
             }

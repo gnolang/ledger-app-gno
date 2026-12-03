@@ -10,6 +10,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -168,6 +169,86 @@ class InstallTest(unittest.TestCase):
         manifest["app_name"] = "Gno.land"
         (bundle_dir / "manifest.json").write_text(json.dumps(manifest))
         self.assertEqual(ledger_installer.load_bundle(bundle_dir).app_name, "Gno.land")
+
+    def test_bundle_with_wrong_targets_is_refused_before_any_exchange(self) -> None:
+        bundle_dir = self.script_path.parent
+
+        def entry(device: str, target_id: str) -> dict[str, str]:
+            return {
+                "device": device,
+                "target_id": target_id,
+                "api_level": "25",
+                "sdk_version": "1.0.0",
+                "app_hash": hashlib.sha256(b"app").hexdigest(),
+                "apdu_file": f"{device}.apdu",
+                "apdu_sha256": hashlib.sha256(install_script().encode()).hexdigest(),
+            }
+
+        cases = {
+            "Unsupported target flex (0x33200004)": [entry("flex", "0x33200004")],
+            "Unsupported target europa": [entry("europa", "0x33500004")],
+            "Invalid target ID": [entry("stax", "stax")],
+            "two entries for one device": [entry("stax", "0x33200004"), entry("stax", "33200004")],
+        }
+        connect = mock.Mock()
+        for message, entries in cases.items():
+            manifest = {
+                "schema": 1,
+                "app_name": "Gno.land",
+                "app_version": "1.0.0",
+                "source": {"ref": "local", "commit": "", "official": False},
+                "apps": entries,
+            }
+            (bundle_dir / "manifest.json").write_text(json.dumps(manifest))
+            for uninstall in (False, True):
+                with self.subTest(message=message, uninstall=uninstall), mock.patch.object(ledger_installer, "connect", connect):
+                    args = argparse.Namespace(bundle=bundle_dir, list=False, yes=True, verbose=False, uninstall=uninstall)
+                    with self.assertRaises(ledger_installer.InstallerError) as raised:
+                        ledger_installer.run(args)
+                    self.assertIn(message, str(raised.exception))
+                    connect.assert_not_called()
+
+        manifest["apps"] = [entry("stax", "0x33200004"), entry("flex", "0x33300004")]
+        (bundle_dir / "manifest.json").write_text(json.dumps(manifest))
+        self.assertEqual([app.target_id for app in ledger_installer.load_bundle(bundle_dir).apps], [0x33200004, 0x33300004])
+
+    def test_bundle_with_a_malformed_identifier_is_refused_before_any_exchange(self) -> None:
+        bundle_dir = self.script_path.parent
+        good = hashlib.sha256(b"app").hexdigest()
+        connect = mock.Mock()
+        for app_hash in ("", good.upper(), good[:-1], good + "0", good + "\n", "hash-of-stax", None):
+            manifest: dict[str, Any] = {
+                "schema": 1,
+                "app_name": "Gno.land",
+                "app_version": "1.0.0",
+                "source": {"ref": "local", "commit": "", "official": False},
+                "apps": [
+                    {
+                        "device": "stax",
+                        "target_id": "0x33200004",
+                        "api_level": "25",
+                        "sdk_version": "1.0.0",
+                        "app_hash": app_hash,
+                        "apdu_file": "stax.apdu",
+                        "apdu_sha256": hashlib.sha256(install_script().encode()).hexdigest(),
+                    }
+                ],
+            }
+            (bundle_dir / "manifest.json").write_text(json.dumps(manifest))
+            for uninstall in (False, True):
+                with (
+                    self.subTest(app_hash=app_hash, uninstall=uninstall),
+                    mock.patch.object(ledger_installer, "connect", connect),
+                ):
+                    args = argparse.Namespace(bundle=bundle_dir, list=False, yes=True, verbose=False, uninstall=uninstall)
+                    with self.assertRaises(ledger_installer.InstallerError) as raised:
+                        ledger_installer.run(args)
+                    self.assertIn("an app identifier is not 64 lowercase hexadecimal characters", str(raised.exception))
+                    connect.assert_not_called()
+
+        manifest["apps"][0]["app_hash"] = good
+        (bundle_dir / "manifest.json").write_text(json.dumps(manifest))
+        self.assertEqual(ledger_installer.load_bundle(bundle_dir).apps[0].app_hash, good)
 
     def test_script_of_another_app_is_not_sent(self) -> None:
         self.assert_nothing_sent(install_script(app_name="Bitcoin"), "does not delete the app named 'Gno.land'")

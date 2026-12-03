@@ -14,6 +14,18 @@ import re
 # The app this tool installs. The installer deletes the app of this name from the device.
 APP_NAME = "Gno.land"
 
+# `ledger.target` and `ledger.target_id` of the devices an app can be sideloaded on. The installer
+# picks a script by target ID alone, so a bundle holds each ID at most once, under its own name.
+SIDELOAD_TARGETS = {
+    "nanos2": 0x33100004,  # Nano S Plus
+    "stax": 0x33200004,
+    "flex": 0x33300004,
+    "apex_p": 0x33400004,
+}
+
+# The app hash `cargo ledger build` writes: the identifier the device shows during the installation.
+APP_HASH = re.compile(r"[0-9a-f]{64}")
+
 APDU_HEADER_LEN = 5
 # The secure channel pads a command's data to the next multiple of 16 bytes, with at least one byte of
 # padding, and appends a 14-byte MAC. The result has to fit the APDU's one length byte.
@@ -39,6 +51,18 @@ CRC_OPERANDS_LEN = OFFSET_LEN + SEGMENT_LENGTH_LEN + 2
 OPERANDS_LEN = {OP_SELECT_SEGMENT: 4, OP_FLUSH: 0, OP_CRC: CRC_OPERANDS_LEN, OP_COMMIT: 0, OP_CREATE_APP: 21}
 HEX_LINE = re.compile(rb"([0-9a-f]{2})+")
 SEGMENTS = re.compile(rb"(\x05\x06+\x07\x08)+")
+
+
+def check_target(device: str, target_id: str) -> int:
+    """Return the numeric target ID, refusing a target that is not one of `SIDELOAD_TARGETS`, name and ID together."""
+    try:
+        numeric_id = int(target_id, 16)
+    except (TypeError, ValueError):
+        raise ValueError(f"Invalid target ID {target_id!r} for {device}") from None
+    if SIDELOAD_TARGETS.get(device) != numeric_id:
+        supported = ", ".join(f"{name} ({value:#010x})" for name, value in SIDELOAD_TARGETS.items())
+        raise ValueError(f"Unsupported target {device} ({target_id}). Supported targets: {supported}")
+    return numeric_id
 
 
 class ScriptError(ValueError):

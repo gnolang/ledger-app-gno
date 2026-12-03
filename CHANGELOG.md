@@ -27,7 +27,7 @@ three numbers from 0 to 255 and no suffix, since `GET_VERSION` reports one byte 
   its `send` as "Send to self" and its path as assigned by the chain.
 - `tools/fingerprint`, a host command that prints the same fingerprint from a transaction file.
 - `/vm.m_run`'s `max_send` (gno v1.8.0), the cap on the coins a script may send out of the account,
-  is accepted and shown; a run without one shows that it cannot send coins, which is what a
+  is accepted and shown; a run without one shows that it cannot send the account's coins, which is what a
   live chain enforces.
 - The first two fields of every transaction review are the sequence and the signing account's
   address.

@@ -124,6 +124,8 @@ jobs:
   installer:
     name: Build installer (${{ matrix.suffix }})
     needs: bundle
+    # Stated, so that a skipped build_application upstream does not skip this.
+    if: ${{ !cancelled() && needs.bundle.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -175,6 +177,7 @@ jobs:
   publish:
     name: Publish installers
     needs: [context, installer]
+    if: ${{ !cancelled() && needs.context.result == 'success' && needs.installer.result == 'success' }}
     runs-on: ubuntu-latest
     # Serialize runs targeting the same pre-release, which is deleted and recreated.
     concurrency:
@@ -226,12 +229,13 @@ jobs:
             exit 1
           }
           # Only a pre-release this workflow published for the same branch
-          # is its to delete: one a person made, or made a regular release, is
-          # left as it is.
+          # is its to delete: one a person published, or made a regular
+          # release, is left as it is.
           require_own_build() {
             local release
             release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$1")
             if [[ "$(jq -r .prerelease <<< "${release}")" != "true" ]] \
+              || [[ "$(jq -r .author.login <<< "${release}")" != "github-actions[bot]" ]] \
               || ! jq -r .body <<< "${release}" | grep -qF "<!-- sideload-installer development build of $2 -->"; then
               echo "::error::$1 is not this workflow's development build of $2; it is left as it is" >&2
               exit 1
@@ -240,6 +244,15 @@ jobs:
           if release_exists "${PUBLISH_TAG}"; then
             require_own_build "${PUBLISH_TAG}" "${SOURCE_REF}"
             gh release delete "${PUBLISH_TAG}" --cleanup-tag --yes --repo "${GITHUB_REPOSITORY}"
+          fi
+          # A tag of that name with no release is someone else's: creating
+          # the release would adopt it, and a later run would delete it.
+          if out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${PUBLISH_TAG}" --silent 2>&1); then
+            echo "::error::the tag ${PUBLISH_TAG} exists without a development build; it is left as it is" >&2
+            exit 1
+          elif ! grep -q "HTTP 404" <<< "${out}"; then
+            echo "${out}" >&2
+            exit 1
           fi
           cat > notes.md <<EOF
           <!-- sideload-installer development build of ${SOURCE_REF} -->

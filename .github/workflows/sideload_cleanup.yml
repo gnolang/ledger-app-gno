@@ -36,12 +36,13 @@ jobs:
             exit 1
           }
           # Only a pre-release this workflow published for the same branch
-          # is its to delete: one a person made, or made a regular release, is
-          # left as it is.
+          # is its to delete: one a person published, or made a regular
+          # release, is left as it is.
           require_own_build() {
             local release
             release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$1")
             if [[ "$(jq -r .prerelease <<< "${release}")" != "true" ]] \
+              || [[ "$(jq -r .author.login <<< "${release}")" != "github-actions[bot]" ]] \
               || ! jq -r .body <<< "${release}" | grep -qF "<!-- sideload-installer development build of $2 -->"; then
               echo "::error::$1 is not this workflow's development build of $2; it is left as it is" >&2
               exit 1

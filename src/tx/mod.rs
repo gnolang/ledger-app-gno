@@ -964,7 +964,9 @@ impl<H: Hashes> Parser<H> {
             self.review.runs_code |= info.blind;
             self.push("Type", String::from(info.title), schema::rank::TYPE)?;
             let warning = match info.kind {
-                MessageKind::Run => Some("Script acts as your account. Only coin sends are capped"),
+                MessageKind::Run => {
+                    Some("Script acts as your account. Max send limits transfers from your account")
+                }
                 // A chain that parks submissions for approval may take a
                 // charge it sets itself, which no field of the message caps.
                 MessageKind::AddPackage => Some("Chain may charge a submission fee not shown here"),
@@ -984,7 +986,7 @@ impl<H: Hashes> Parser<H> {
         if self.message.kind == Some(MessageKind::Run) && !self.message.seen_max_send {
             self.push(
                 "Max send",
-                String::from("None (cannot send coins)"),
+                String::from("None (cannot send your coins)"),
                 rank::MAX_SEND,
             )?;
         }
@@ -1192,13 +1194,7 @@ impl<H: Hashes> Sink for Parser<H> {
     }
 
     fn key(&mut self, key: &[u8]) -> Result<(), Error> {
-        let Some(Frame::Object {
-            entries,
-            next,
-            typed,
-            ..
-        }) = self.top()
-        else {
+        let Some(Frame::Object { entries, next, .. }) = self.top() else {
             return Err(Error::Syntax);
         };
         // Keys must come in schema order, which is amino's sorted order; any
@@ -1212,12 +1208,6 @@ impl<H: Hashes> Sink for Parser<H> {
         }
         let node = entries[*next + found].node;
         *next += found + 1;
-        // A typed object's first key is its type tag, so nothing else may
-        // precede the schema it selects.
-        let is_tag = matches!(node, Node::Str(Leaf::TypeTag | Leaf::SignDataType));
-        if typed.is_some() && !is_tag {
-            return Err(Error::MissingKey);
-        }
         self.expect = Some(node);
         Ok(())
     }

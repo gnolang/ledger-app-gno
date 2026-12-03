@@ -193,12 +193,26 @@ def test_sign_without_session(backend):
     assert e.value.status == Errors.SW_TX_NO_SESSION
 
 
+def test_sign_without_session_precedence(backend):
+    """Without a session, a well-formed continuation that reaches the app
+    gets TX_NO_SESSION even when it is too long for a chunk, and one with a
+    wrong P2 gets WRONG_P1P2 first."""
+    oversized = bytes(256)
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange_raw(extended_apdu(InsType.SIGN_TX, P1.SIGN_TX_NEXT, P2.SIGN_TX_MORE, oversized))
+    assert e.value.status == Errors.SW_TX_NO_SESSION
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=0x01, data=b"{}")
+    assert e.value.status == Errors.SW_WRONG_P1P2
+
+
 def test_sign_error_closes_session(backend):
     """After a rejected chunk, continuing the same payload must fail."""
     client = GnoCommandSender(backend)
     client.sign_tx_start(PATH)
-    with pytest.raises(ExceptionRAPDU):
+    with pytest.raises(ExceptionRAPDU) as e:
         backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=b"[")
+    assert e.value.status == Errors.SW_TX_PARSING_FAIL
     with pytest.raises(ExceptionRAPDU) as e:
         backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=b"{}")
     assert e.value.status == Errors.SW_TX_NO_SESSION
@@ -580,6 +594,19 @@ def test_sign_refused_path_chunk_closes_session(backend):
         GnoCommandSender(backend).sign_tx_start("m/44'/1'/0'/0/0")
     assert e.value.status == Errors.SW_INVALID_PATH
     assert_session_closed(backend, rest)
+
+
+def test_sign_new_path_replaces_session(backend, scenario_navigator):
+    """A path chunk in the middle of a payload starts over: the new path's
+    key signs the new payload, with nothing left of the first."""
+    account = VECTORS["accounts"][0]
+    payload = sign_bytes(VECTORS, "send").replace(VECTORS["address"].encode(), account["address"].encode())
+    open_session_with_prefix(backend)
+    client = GnoCommandSender(backend)
+    with client.sign_tx("m/" + account["path"], payload):
+        scenario_navigator.review_approve(do_comparison=False)
+    signature = unpack_sign_tx_response(client.get_async_response().data)
+    assert check_signature_validity(bytes.fromhex(account["pubkey"]), signature, payload)
 
 
 def test_sign_with_another_account(backend, scenario_navigator):

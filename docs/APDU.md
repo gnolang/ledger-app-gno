@@ -1,6 +1,6 @@
 # Gno.land application APDU protocol
 
-All commands use `CLA = 0xE0`. Responses end with a two-byte status word; data
+All of the app's commands use `CLA = 0xE0`. Responses end with a two-byte status word; data
 precedes it where listed. Integers are big-endian. A host sends short APDUs,
 whose data field is at most 255 bytes. The SDK also decodes a well-formed
 extended-length APDU, which gains nothing: no command takes more than 255
@@ -71,7 +71,8 @@ The device tells them apart by the payload itself, so both use the same chunks:
    any earlier one. `P2 = 0x00` is refused with `WRONG_P1P2`, since a payload
    must follow. Returns no data.
 2. `P1 = 0x01, P2 = 0x80`: a payload chunk of 0 to 255 bytes. Repeat as needed.
-   Returns no data.
+   Returns no data. An empty chunk is the four header bytes alone or followed
+   by a length of `00`.
 3. `P1 = 0x01, P2 = 0x00`: the last payload chunk, of 0 to 255 bytes. The
    device shows the review and, if the user approves, returns the signature.
 
@@ -104,8 +105,15 @@ even for an account whose key is already on chain.
 
 #### When a session closes
 
-A session is closed by its last chunk, by any command the app refuses and by
-any other app instruction. What the SDK answers on its own leaves it open.
+A session is closed by its last chunk, by any command the app refuses with a
+status other than `0x6901`, and by any other app instruction. A chunk
+answered `0x6901`, by the SDK or by the app during "Show address", was not
+processed: the host resends it. What the SDK answers on its own leaves the
+session open, except the BOLOS quit command, which exits the app. It belongs to the device, not to a connection: the
+SDK does not tell the app which transport a command came on, so two hosts
+connected at once, over USB and Bluetooth, share one session and must not
+both sign. The signature goes to the transport of the last chunk, after the
+review.
 What a host does after an answer other than `OK` depends on who answered:
 
 - **The app refused the command.** Any error status from a chunk other than
@@ -123,8 +131,9 @@ What a host does after an answer other than `OK` depends on who answered:
 - **A BOLOS command (CLA `0xB0`).** The SDK answers these before the app sees
   them. Asking for the app's name and version (`B0 01`) leaves a session as it
   is, as do the certificate command (`B0 06`), which the SDK hands to the
-  operating system when it carries data and answers `WRONG_APDU_LENGTH` when
-  it carries none, and a BOLOS instruction the SDK does not know, answered
+  operating system when it carries data, answering `0x9000` or, for a
+  certificate the system refuses, `0x680B`, and answers `WRONG_APDU_LENGTH`
+  when it carries none, and a BOLOS instruction the SDK does not know, answered
   `0x6E01`.
   The quit command (`B0 A7`), sent between two chunks, exits the app, and
   the session with it: after the app is opened again the host starts at
@@ -147,18 +156,19 @@ open.
 #### What is refused, and with which status
 
 The payload must be byte for byte what gno renders, and must pass the checks
-gno makes on a message without chain state, which `docs/GNO.instructions.md`
-lists, with the one it applies in part. A well-formed payload chunk
-(`P1 = 0x01`, `P2 = 0x00` or `0x80`) sent without an open session returns
-`TX_NO_SESSION` before anything about its data is looked at, its length
-included. Another P2 returns `WRONG_P1P2` first.
+gno makes on a message with neither chain state nor a Go parser, which
+`docs/GNO.instructions.md` lists, with the one it applies in part. A
+well-formed payload chunk (`P1 = 0x01`, `P2 = 0x00` or `0x80`) that reaches
+the app without an open session returns `TX_NO_SESSION` before anything about
+its data is looked at, its length included. Another P2 returns `WRONG_P1P2` first.
 
 The payload is checked as it arrives, and each check runs when what it needs
 is complete. That is sometimes later than the bytes at fault, so the status is
 that of the first check to fail, not of the first invalid byte:
 
-- JSON syntax and string escaping are checked byte by byte. A key is checked
-  when it closes: that it is known, and in order.
+- JSON syntax and string escaping are checked byte by byte, a key's bytes
+  included: its 33rd byte, a backslash or a non-ASCII byte is refused at once.
+  That a key is known and in order is checked when it closes.
 - A string value's length is checked as its bytes arrive: the chunk that
   holds the 513th decoded byte of a memo, or the 257th of a file name, is
   refused, wherever the value ends. Its content is checked when it closes.

@@ -9,8 +9,9 @@ proofs, for Nano X, Nano S+, Stax, Flex and Apex P.
   2,147,483,647.
 * Streams the amino sign doc, so payload size is not bounded by device RAM, and accepts only
   the exact bytes gno produces for the supported message types, and only messages that pass the
-  checks gno makes without chain state. `docs/GNO.instructions.md` lists them, and the two it
-  applies in part.
+  checks gno makes with neither chain state nor a Go parser. `docs/GNO.instructions.md` lists
+  them, and the one it applies in part: the non-ASCII characters of a called function's name
+  are not classified.
 * Clear-signs bank sends, realm calls, package approval and rejection, and the creation and
   revocation of session keys (secp256k1 keys only). A transaction that also holds a package
   message is reviewed whole through the blind-signing flow.
@@ -21,7 +22,7 @@ proofs, for Nano X, Nano S+, Stax, Flex and Apex P.
 * Package deployment (`m_addpkg`) and scripts (`m_run`) carry source code that cannot be shown on
   a device. They are off by default and, once enabled under Settings > Packages, are signed
   through Ledger's blind-signing flow with a package fingerprint to compare with the one
-  [`tools/fingerprint`](tools/fingerprint) prints on a computer. The review also lists up to 16
+  [`tools/fingerprint`](tools/fingerprint) prints on a computer. The review also lists, for each package, up to 16
   files, 16 imports and 8 literal addresses found in the code, and says when there are more. The
   same setting gates sessions that could run scripts, which are otherwise reviewed in clear.
 
@@ -177,7 +178,8 @@ binaries and load the app without git, Docker or Python, on the same four device
 ## Continuous Integration
 
 The following workflows run in [GitHub Actions](https://github.com/features/actions) on pull
-requests and on pushes to `develop` and `main`. CodeQL skips a pull request that changes nothing
+requests and on pushes to `develop` and `main` (and to `master`, which the workflows name and
+this repository does not have). CodeQL skips a pull request that changes nothing
 but reference screens:
 
 * Ledger's guidelines enforcer, which an app must pass to be listed by Ledger
@@ -190,7 +192,8 @@ but reference screens:
 * The host-side parser tests, a check that `tests/vectors/sign_docs.json` is what `tools/vectors`
   writes with the pinned gno (which renders the transactions and signs every payload; the tool
   renders the two proofs), the tests of `tools/fingerprint` against `tests/vectors/fingerprints.json`, the
-  fuzz oracles' own tests (`cargo test --lib` on a copy of `fuzz/` outside the tree), and the
+  fuzz oracles' own tests (`cargo test --lib` in `fuzz/`, in a copy of `src/`, `host-tests/` and
+  `fuzz/` side by side outside the tree), and the
   tests of the installer and of its bundle script under `tools/sideload`.
 * CodeQL analysis (`security-and-quality` queries) of the Rust sources, workflows and test client.
 * ClusterFuzzLite fuzzing of the parser, signature conversion and source scanner: 5 minutes on a

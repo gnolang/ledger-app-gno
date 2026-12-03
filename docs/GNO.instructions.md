@@ -118,7 +118,8 @@ A transaction holds 1 to 8 messages (the 8 is the device's limit).
 The device aims to sign only what a chain could execute as shown. Short of the chain's state it
 cannot be sure: a one-gas transaction and a package of exactly the size limit pass its checks
 and fail on any chain. Beyond the exact bytes, it applies
-the checks gno makes on a message without chain state (`src/tx/rules.rs`):
+the checks gno makes on a message with neither chain state nor a Go parser
+(`src/tx/rules.rs`):
 
 - each message's `ValidateBasic`;
 - of `Tx.ValidateBasic`, what a sign doc holds: the gas limit and the fee. Signatures are not
@@ -178,7 +179,7 @@ still be refused by the chain for those reasons.
   function called from outside its package. Its ASCII characters are checked exactly; non-ASCII
   ones are let through, since the device carries no Unicode tables, and the chain refuses those
   that are not letters or digits, or a first one that is not uppercase. `send` is credited to
-  the realm called. gno undoes the whole call when the realm's code never looks at the coins
+  the realm called. When `send` is not empty, gno undoes the whole call if the realm's code never looks at the coins
   sent with it, which the device cannot foresee. Each of `args` is shown under "Arg N", escaped like every other
   value and never interpreted.
 - `max_deposit` (`m_call`, `m_addpkg`, `m_run`) is either empty, shown as "Chain default", or a
@@ -190,8 +191,8 @@ still be refused by the chain for those reasons.
   time of submission when it is empty.
 - `max_send` (`m_run` only) caps the coins the script may send out of the caller's account over
   the whole run. Absent, the chain refuses every such send in a live transaction, shown as "None
-  (cannot send coins)". gno lifts the cap in one case only: a run without `max_send` replayed
-  from a past chain's history, at a block height above zero. Present, it is a valid, non-empty coin set, shown in full.
+  (cannot send your coins)". gno lifts the cap in one case only: a run without `max_send` replayed
+  from a past chain's history, at a block height above zero. Present, it is a valid, non-empty coin set, shown in full. The cap is on the account's own coins: a script can still make a realm it calls pay out of that realm's coins.
 - `m_enable_pkg` and `m_reject_pkg`: gno's `ValidateBasic` only asks that `pkg_path` is not
   empty. The device asks for a path an `m_addpkg` may have (see "Package fields"), since only a
   deployment parks a package for approval.
@@ -287,8 +288,8 @@ works like this:
    `PackageContentHash`, which rewrites `gnomod.toml` before hashing and needs a TOML parser.
    `docs/APDU.md` is the normative definition.
 4. **Review screens.** After the blind-signing warning and the transaction's sequence and
-   signer, the message shows: its type; a warning, "Script acts as your account. Only coin sends
-   are capped" for `m_run` and "Chain may charge a submission fee not shown here" for `m_addpkg`;
+   signer, the message shows: its type; a warning, "Script acts as your account. Max send
+   limits transfers from your account" for `m_run` and "Chain may charge a submission fee not shown here" for `m_addpkg`;
    any warning about lists cut short; the package path and name; the imports and the addresses in
    code (see "Highlights"); the file count; the first 16 files, each with its size, then "and N
    more" if there are more; the total source size; the fingerprint, in full hex; `send`, under
@@ -397,7 +398,8 @@ message:
   For a web page this is what a browser gives as `location.origin`, where that fits this
   grammar. A browser also writes origins it refuses: `https://example.org:0`, with port 0, and
   `https://example.org.`, with the root's trailing dot. A wallet that forwards a browser's
-  origin gets `TX_PARSING_FAIL` for those, and for a host name with an underscore. It checks
+  origin gets `TX_PARSING_FAIL` for those, and for a host name with an underscore. The reverse also holds: the grammar accepts names no browser
+  gives, such as `https://xn--a`, whose label is not a valid internationalized one. It checks
   the origin against this grammar first. For schemes other than the four above it is gno's
   grammar, not a browser's, and a default port is not known to it: `ftp://example.org` and
   `ftp://example.org:21` are both accepted, as is `com.example.game://callback`. Anything else is refused, not rewritten: `https://gno.land/`, `https://Gno.land` and
@@ -456,8 +458,8 @@ it is [gnolang/gno#6332](https://github.com/gnolang/gno/pull/6332). Keep `docs/A
 `tests/application_client/gno_command_sender.py` in sync; `test_status_words.py` checks the
 status words.
 
-A signing session ends with its last chunk. Any command the app refuses, a wrong CLA
-included, and any other app instruction closes it, so the app checks the CLA itself rather than
+A signing session ends with its last chunk. Any command the app refuses with a status other
+than `0x6901`, a wrong CLA included, and any other app instruction closes it, so the app checks the CLA itself rather than
 through `Comm::set_expected_cla`, which would answer before the app could react. What the SDK
 answers on its own never reaches the app and leaves a session as it is: a frame it refuses, a
 command sent while another waits for the user or while a status page is up (`0x6901`), and the
@@ -472,8 +474,9 @@ The payload is not bounded by the device's memory. What is bounded, in `src/tx/m
 has to be kept for the review:
 
 - 512 decoded bytes per string value (`TX_TOO_LARGE` beyond). File names are limited to 256
-  bytes, as gno limits them. File bodies are streamed and only counted, a module file's
-  excepted (4096 bytes).
+  bytes, as gno limits them. File bodies are streamed: each chunk goes to the payload's hash,
+  the file's hash and the source scanner, and is counted, never kept. Only a module file's size
+  is limited (4096 bytes).
 - 8,257,536 decoded bytes of file names and bodies over all the packages of a transaction
   (`TX_TOO_LARGE` at the byte beyond). This is `MaxBlockDataBytesLimit` less
   `MaxBlockOverheadBytes`, the most a chain can set as the size of a whole encoded transaction,
@@ -499,7 +502,9 @@ chain ID and the package's file names, imports and addresses. A hostile payload 
 address the device derives, the fingerprint, a warning) is rendered first and charged as it is
 added. The source scanner holds one file's findings, at most 16 imports and 8
 addresses, until that file's name arrives and they are charged. Before the charge a value sits
-only in bounded scratch space: one string of at most 512 bytes, and that one file's findings. Long values stay fully
+only in bounded scratch space: one string of at most 512 bytes, and the scanner's own, which
+is that one file's findings, an import path being read (129 bytes at most) and a word of 41
+bytes. Long values stay fully
 reviewable: Nano devices page through them, and Stax/Flex/Apex open them in full with "More".
 
 The review limits come from Nano X. NBGL copies the review again (C strings plus per-field
@@ -510,8 +515,9 @@ review of 58 fields and 3060 bytes on every device, and `host-tests/tests/rules.
 limit exactly. Ledger's build always takes the latest `ledger_device_sdk`, so rerun the device
 test after an SDK bump: the heap a field needs has changed between SDK versions.
 
-Package lists are the one place where the review shows fewer items than exist: at most 16
-imports, 8 addresses and 16 file names. Refusing larger packages would make them undeployable,
+Package lists are the one place where the review shows fewer items than exist: for each
+package, at most 16 imports, 8 addresses and 16 file names. A transaction with several packages
+shows that many for each, within the review's own limits. Refusing larger packages would make them undeployable,
 and the lists are a summary next to the fingerprint, not the thing being approved. The overflow
 is always announced: a warning for imports and addresses, and an "and N more" entry for files.
 
@@ -520,8 +526,9 @@ is always announced: a warning for imports and addresses, and an "and N more" en
 The Ragger reference snapshots (`tests/standalone/snapshots/`) double as the picture of each flow.
 They are regenerated in place, for one device at a time, with
 `pytest tests/standalone --device stax --golden_run` in the container
-`tests/standalone/usage.md` describes, so the images below always match the tests. `-k` with a
-test's name limits the run to the flow that changed. Stax unless noted; Nano X, Flex and Apex P are under the same test names.
+`tests/standalone/usage.md` describes, so the images below always match the tests. A test's node ID in place
+of the directory, such as `'tests/standalone/test_sign_cmd.py::test_sign_clear[stax-send_memo]'`,
+limits the run to one flow. Stax unless noted; Nano X, Flex and Apex P are under the same test names.
 
 ### Home and settings
 
@@ -622,7 +629,7 @@ Warnings for `*` allow-paths (which include scripts, so the Packages setting is 
 
 ### Run script
 
-`/vm.m_run`: the warning "Script acts as your account. Only coin sends are capped", "(assigned by chain)" for the path, what the run sends to its own account and what the script may send out of it.
+`/vm.m_run`: the warning "Script acts as your account. Max send limits transfers from your account", "(assigned by chain)" for the path, what the run sends to its own account and what the script may send out of it.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_package_run/warning/00000.png" width="96" alt="test_sign_package_run 0"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00000.png" width="96" alt="test_sign_package_run 1"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00001.png" width="96" alt="test_sign_package_run 2"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00002.png" width="96" alt="test_sign_package_run 3"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00003.png" width="96" alt="test_sign_package_run 4"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00004.png" width="96" alt="test_sign_package_run 5"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00005.png" width="96" alt="test_sign_package_run 6"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00006.png" width="96" alt="test_sign_package_run 7"> <img src="../tests/standalone/snapshots/stax/test_sign_package_run/00007.png" width="96" alt="test_sign_package_run 8"></p>
 

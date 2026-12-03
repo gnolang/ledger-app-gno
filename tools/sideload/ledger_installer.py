@@ -16,7 +16,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from apdu_script import APDU_HEADER_LEN, APP_NAME, ScriptError, parse_install_script
+from apdu_script import APDU_HEADER_LEN, APP_HASH, APP_NAME, ScriptError, check_target, parse_install_script
 from ledgerblue.comm import get_possible_error_cause, getDongle
 from ledgerblue.commException import CommException
 from ledgerblue.deployed import getDeployedSecretV2
@@ -106,17 +106,25 @@ def load_bundle(bundle_dir: Path) -> Bundle:
         raise InstallerError(f"Unsupported bundle format (schema {manifest.get('schema')!r}).")
     if manifest["app_name"] != APP_NAME:
         raise InstallerError(f"This bundle is for {manifest['app_name']!r}: this installer only handles {APP_NAME!r}.")
+    try:
+        target_ids = [check_target(entry["device"], entry["target_id"]) for entry in manifest["apps"]]
+    except ValueError as e:
+        raise InstallerError(f"Invalid bundle: {e}.") from e
+    if len(set(target_ids)) != len(target_ids):
+        raise InstallerError("Invalid bundle: it holds two entries for one device.")
+    if not all(isinstance(entry["app_hash"], str) and APP_HASH.fullmatch(entry["app_hash"]) for entry in manifest["apps"]):
+        raise InstallerError("Invalid bundle: an app identifier is not 64 lowercase hexadecimal characters.")
     apps = [
         AppEntry(
             device=entry["device"],
-            target_id=int(entry["target_id"], 16),
+            target_id=target_id,
             api_level=entry["api_level"],
             sdk_version=entry["sdk_version"],
             app_hash=entry["app_hash"],
             apdu_path=bundle_dir / entry["apdu_file"],
             apdu_sha256=entry["apdu_sha256"],
         )
-        for entry in manifest["apps"]
+        for entry, target_id in zip(manifest["apps"], target_ids, strict=True)
     ]
     source = Source(
         ref=manifest["source"]["ref"],

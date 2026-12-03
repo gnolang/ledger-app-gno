@@ -33,7 +33,7 @@ Ledger hardware-wallet application for gno.land, named "Gno.land" on the device,
 - `src/handlers/` — a handler each for `GET_VERSION`, `GET_PUBLIC_KEY` and `SIGN_TX`, returning `Result<CommandResponse, AppSW>`.
 - `src/tx/` — the sign-doc parser. **No SDK dependency**: hashing comes in through the `Hashes` trait, so `host-tests` compiles the same files for the host. Keep it that way.
   - `json.rs` — streaming lexer for the strict JSON subset amino emits (no whitespace, numbers or literals).
-  - `schema.rs` — every accepted key, in amino's sorted order, whether it is required, and what kind of value it holds. A field's review label and rank are in the schema for the generic kinds (addresses, coins) and in `Parser::end_leaf` for the others.
+  - `schema.rs` — every accepted key, in amino's sorted order, whether it is required, and what kind of value it holds. A field's review label and rank are in the schema for the generic kinds (addresses, coins), in `Parser::end_leaf` for the others, and in `end_message` and `end_package` for what a message or a package adds when it closes (an absent `max_send`, the fingerprint).
   - `mod.rs` — `Parser`: walks the schema, validates values, collects review fields, computes package fingerprints.
   - `encoding.rs` — bech32, base64, canonical decimals, GNOT amounts, UTC dates, escaping for display.
   - `rules.rs` — the stateless checks gno makes before executing a message: names and paths of packages and files, realm and deployment paths, session allow-paths, and gno's limits.

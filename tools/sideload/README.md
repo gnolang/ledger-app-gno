@@ -76,9 +76,9 @@ gh attestation verify "$installer" --repo gnolang/ledger-app-gno
 
 | File | Role |
 | :--- | :--- |
-| `make_bundle.py` | Packages `cargo ledger build` outputs (`<device>/release/<elf>` + `.apdu` + `.sha256`) into a bundle: one `<device>.apdu` per device and a `manifest.json` (target ID, API level, app hash, checksum). It accepts only the four sideloadable targets, each under its own target ID, only the app named `Gno.land`, install scripts that pass the checks of `apdu_script.py` and app hashes of 64 lowercase hexadecimal characters. It writes only into an output directory that is absent or empty, and moves the bundle there once it is complete. |
-| `ledger_installer.py` | Refuses a bundle whose manifest names an app other than `Gno.land`, before it contacts the device. Reads the device's target ID, picks the bundle entry with that ID, checks its script against the manifest's checksum and with `apdu_script.py`, prints the app identifier, then opens the secure channel and replays the script through the ledgerblue secure channel, like `cargo ledger build --load`. The script deletes the installed app by name before it loads the new one. `--uninstall` is a separate path: it needs the same bundle entry for the connected device, then deletes the app by name, without reading the script or printing the identifier. `--yes` skips the prompts on the computer, not those on the device. `--list` prints the app's name and version, whether the bundle is a release or a development build, the ref and commit it was built from and, for each device, its name, API level, SDK version and app hash, without opening a device or checking the scripts. |
-| `apdu_script.py` | The checks both tools apply to an install script, listed under [Running it locally](#running-it-locally). |
+| `make_bundle.py` | Packages `cargo ledger build` outputs (`<device>/release/<elf>` + `.apdu` + `.sha256`) into a bundle: one `<device>.apdu` per device and a `manifest.json` (target ID, API level, app hash, checksum). It accepts only the four sideloadable targets, each under its own target ID, only the app named `Gno.land`, install scripts that pass the checks of `apdu_script.py` and app hashes of 64 lowercase hexadecimal characters. It writes only into an output directory that is absent or empty, and creates each file there without replacing any. |
+| `ledger_installer.py` | Refuses a bundle whose manifest names an app other than `Gno.land`, a device whose name and target ID are not one of the four sideloadable pairs, one device twice, or an app identifier that is not 64 lowercase hexadecimal characters, before it contacts the device. Reads the device's target ID, picks the bundle entry with that ID, checks its script against the manifest's checksum and with `apdu_script.py`, prints the app identifier, then opens the secure channel and replays the script through the ledgerblue secure channel, like `cargo ledger build --load`. The script deletes the installed app by name before it loads the new one. `--uninstall` is a separate path: it needs the same bundle entry for the connected device, then deletes the app by name, without reading the script or printing the identifier. `--yes` skips the prompts on the computer, not those on the device. `--list` prints the app's name and version, whether the bundle is a release or a development build, the ref and commit it was built from and, for each device, its name, API level, SDK version and app hash, without opening a device or checking the scripts. |
+| `apdu_script.py` | What both tools share: the app name, the table of sideloadable device names and target IDs, the form of the app identifier, and the checks of an install script, listed under [Running it locally](#running-it-locally). |
 | `test_make_bundle.py`, `test_ledger_installer.py` | Tests of the bundler and of what the installer checks before it opens the secure channel: `python3 -m unittest discover -s tools/sideload -p "test_*.py"`. They need no device and no dependency. |
 | `requirements.txt` | Pinned `ledgerblue` (runtime) and `pyinstaller` (build). |
 
@@ -93,13 +93,13 @@ executables, then publishes them with a `SHA256SUMS` file and build provenance a
 Pushing a release tag (`1.2.3`) starts `release.yml`, and so the installer build. Nothing is built on
 branch pushes or pull requests.
 
-Characters outside `A-Za-z0-9._-` in branch names become `-` in tag names, so two branches that differ only
-by those characters share the same tag. A pre-release records, in its description, the branch it was built
+Each byte of a branch name outside `A-Za-z0-9._-` becomes `-` in the tag name, so a non-ASCII character
+gives one `-` per UTF-8 byte (`café` gives `build-caf--`). Two branches that differ only by such bytes share the same tag. A pre-release records, in its description, the branch it was built
 from. The workflow replaces a pre-release, and
 [`sideload_cleanup.yml`](../../.github/workflows/sideload_cleanup.yml) deletes it with its tag when a branch
-is deleted, only if it is a pre-release this workflow built from that same branch. Anything else under the
-tag (a release someone made by hand, one promoted to a regular release, another branch's build) stops the
-job with an error and is left as it is.
+is deleted, only if it is a pre-release that GitHub Actions published and that records that same branch.
+Anything else under the tag (a release someone made by hand, one promoted to a regular release, another
+branch's build, a Git tag with no release) stops the job with an error and is left as it is.
 
 A manual run is meant for a branch. The workflow does not check, when it publishes, that the branch still
 exists or still points at the commit it built: of two runs for one branch, the one that finishes last is the
@@ -111,7 +111,8 @@ these runs by hand, one at a time.
 
 Build the app first for each device to include, among `nanosplus`, `stax`, `flex` and `apex_p`
 (`cargo ledger build nanosplus`, see the main README; a Nano X build is skipped, whatever its version).
-The scripts need Python 3.10 or later; CI runs them with 3.12. The bundler looks under `target` for each
+The scripts need Python 3.10 or later; CI runs them with 3.12. The bundler needs Linux or macOS, since it
+creates files relative to an open directory, and says so and stops elsewhere; CI runs it on Linux. The bundler looks under `target` for each
 `<device>/release/<file>` where the file has no extension and is an ELF with the sections
 `ledger.target`, `ledger.target_id`, `ledger.app_name`, `ledger.app_version`, `ledger.api_level` and
 `ledger.sdk_version`. A file with an extension, that is not an ELF or that lacks one of these sections is
@@ -154,21 +155,24 @@ the ELF beside them. What happens to a script that is not the one built:
   installs. This is why the user compares the identifier the device shows with the one the installer
   prints.
 
-The bundler makes these checks when it builds the bundle. The installer first reads the manifest and
-refuses one for another app. It then asks the device for its identity, in one exchange, checks the
-script for that device against the manifest's checksum and makes the same checks. If one fails, it stops
-before it opens the secure channel or sends any loader command.
+The bundler makes these checks when it builds the bundle. The installer first reads the manifest. It
+refuses one for another app, one whose device entries are not each one of the four name and target ID
+pairs, one that holds a device twice, and one with an app identifier that is not 64 lowercase
+hexadecimal characters. It then asks the device for its identity, in one exchange,
+checks the script for that device against the manifest's checksum and makes the same checks. If one
+fails, it stops before it opens the secure channel or sends any loader command.
 
 The bundler also requires each `.sha256` to hold exactly 64 lowercase hexadecimal characters and a line
 feed, since that is the identifier the user compares with the device.
 
-The bundler never replaces or deletes anything. The output directory must be absent or an empty
-directory, and not a symbolic link; otherwise the bundler refuses to run. To rebuild, remove the old
-bundle first or give another directory. The bundle is built in a hidden directory beside the output,
-`.<output name>.<random>/bundle`, and moved to the output once complete. If that move fails, because
-something took the output's place meanwhile, the bundler leaves both as they are and prints where the
-complete bundle is. If the build fails earlier, the bundler removes the files it wrote in the hidden
-directory and the directory itself, unless something else is in it.
+The bundler never replaces or deletes anything, in any case. The output directory must be absent or an
+empty directory, and not a symbolic link; otherwise the bundler refuses to run. To rebuild, remove the
+old bundle first or give another directory. An absent directory is created; an existing empty one is
+kept as it is, with its permissions. The bundler opens the directory once and creates each file in it,
+under a name that must not exist yet, so the files stay in that directory even if its path is changed
+meanwhile. The manifest is written last. If a name is taken meanwhile, or writing fails, the bundler
+stops with an error that names the directory. It leaves there the files already written, without a
+complete `manifest.json`, so the installer refuses that directory. Remove it yourself.
 
 Then, on a machine that can reach the device over USB:
 

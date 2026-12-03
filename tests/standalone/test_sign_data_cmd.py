@@ -115,7 +115,7 @@ def test_sign_data_wrong_signer(backend):
         (TEXT, b'"data":"Sign in\\tnonce: 1"'),
         (TEXT, b'"data":"Sign in\\u001b[2Jnonce: 1"'),
         (TEXT, b'"data":"Sign in\\u2028nonce: 1"'),
-        # The origin is exactly what a browser writes for a page.
+        # The origin is in gno's one spelling, a browser's for a page.
         (ORIGIN, b'"origin":""'),
         (ORIGIN, b'"origin":"gno.land"'),
         (ORIGIN, b'"origin":"https://gno.land/"'),

@@ -318,7 +318,7 @@ fn package_messages_are_blind_with_fingerprint() {
         f[1],
         (
             "Warning".into(),
-            "Script acts as your account. Only coin sends are capped".into()
+            "Script acts as your account. Max send limits transfers from your account".into()
         )
     );
 }
@@ -341,7 +341,7 @@ fn run_shows_what_the_script_may_send() {
         run_amounts(&v.address, &uncapped),
         pairs(&[
             ("Send to self", "1 GNOT"),
-            ("Max send", "None (cannot send coins)"),
+            ("Max send", "None (cannot send your coins)"),
             ("Max deposit", "Chain default"),
         ])
     );

@@ -67,8 +67,9 @@ it instead of Speculos.
 Standard useful pytest options
 ```
     -v              formats the test summary in a readable way
-    -s              enable logs for successful tests
-    -k <testname>   only run the tests that contain <testname> in their names
+    -s              do not capture what the tests print
+    --log-cli-level=INFO  show the log, APDUs included, as the tests run
+    -k <expression> only run the tests whose name or parameters match the expression
     --tb=short      in case of errors, formats the test traceback in a readable way
 ```
 
