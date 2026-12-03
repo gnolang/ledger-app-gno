@@ -4,11 +4,13 @@ import json
 import pytest
 from application_client.gno_command_sender import (
     CLA,
+    MAX_APDU_LEN,
     P1,
     P2,
     Errors,
     GnoCommandSender,
     InsType,
+    split_message,
 )
 from application_client.gno_response_unpacker import unpack_sign_tx_response
 from application_client.navigation import toggle_package_transactions
@@ -137,6 +139,26 @@ def test_sign_review_over_limit_is_refused(backend):
     with pytest.raises(ExceptionRAPDU) as e:
         client.sign_tx_no_ui(PATH, near_limit_payload(30))
     assert e.value.status == Errors.SW_TX_TOO_LARGE
+
+
+@pytest.mark.parametrize("name", ["addpkg", "create_session_run"])
+def test_sign_setting_is_read_when_the_payload_ends(device, backend, navigator, name):
+    """The Packages setting that counts is the one in force when the last
+    chunk arrives: turned off after the whole payload was sent, it refuses
+    the signature, and the session is closed."""
+    client = GnoCommandSender(backend)
+    toggle_package_transactions(device, backend, navigator)
+    try:
+        client.sign_tx_start(PATH)
+        for chunk in split_message(sign_bytes(VECTORS, name), MAX_APDU_LEN):
+            backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=chunk)
+    finally:
+        toggle_package_transactions(device, backend, navigator)
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=b"")
+    assert e.value.status == Errors.SW_PACKAGE_TX_DISABLED
+    backend.wait_for_home_screen()
+    assert_session_closed(backend, b"")
 
 
 def test_sign_package_rejected_at_warning(backend, packages_enabled, scenario_navigator):
@@ -511,6 +533,8 @@ def test_sign_with_empty_chunks(backend, scenario_navigator):
     for chunk in (payload[:half], b"", payload[half:]):
         response = backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=chunk)
         assert response.data == b""
+    # The extended-length spelling of an empty chunk.
+    assert backend.exchange_raw(extended_apdu(InsType.SIGN_TX, P1.SIGN_TX_NEXT, P2.SIGN_TX_MORE, b"")).data == b""
     with backend.exchange_async(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=b""):
         scenario_navigator.review_approve(do_comparison=False)
     assert_signed(name, unpack_sign_tx_response(backend.last_async_response.data))

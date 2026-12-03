@@ -72,7 +72,8 @@ The device tells them apart by the payload itself, so both use the same chunks:
    must follow. Returns no data.
 2. `P1 = 0x01, P2 = 0x80`: a payload chunk of 0 to 255 bytes. Repeat as needed.
    Returns no data. An empty chunk is the four header bytes alone or followed
-   by a length of `00`.
+   by a length of `00`; the SDK also takes the extended form, a length of
+   `00 00 00`.
 3. `P1 = 0x01, P2 = 0x00`: the last payload chunk, of 0 to 255 bytes. The
    device shows the review and, if the user approves, returns the signature.
 
@@ -100,8 +101,9 @@ of the group order, over `SHA-256(payload)`. This is the form tm2 verifies.
 
 For a transaction the host puts these bytes in the transaction's signature
 together with the compressed public key of the signing path, which
-`GET_PUBLIC_KEY` returns: gno refuses a signature that comes without its key,
-even for an account whose key is already on chain.
+`GET_PUBLIC_KEY` returns: a transaction broadcast to a running chain is
+refused when its signature comes without its key, even for an account whose
+key is already on chain.
 
 #### When a session closes
 
@@ -131,9 +133,10 @@ What a host does after an answer other than `OK` depends on who answered:
 - **A BOLOS command (CLA `0xB0`).** The SDK answers these before the app sees
   them. Asking for the app's name and version (`B0 01`) leaves a session as it
   is, as do the certificate command (`B0 06`), which the SDK hands to the
-  operating system when it carries data, answering `0x9000` or, for a
-  certificate the system refuses, `0x680B`, and answers `WRONG_APDU_LENGTH`
-  when it carries none, and a BOLOS instruction the SDK does not know, answered
+  operating system when it carries data, with P1 as the key usage expected,
+  answering `0x9000` or, for a certificate the system refuses, `0x680B`, and
+  answers `WRONG_APDU_LENGTH` when it carries none (should the system fail in
+  a way the SDK does not know, the SDK panics and the app exits, as below), and a BOLOS instruction the SDK does not know, answered
   `0x6E01`.
   The quit command (`B0 A7`), sent between two chunks, exits the app, and
   the session with it: after the app is opened again the host starts at
@@ -156,7 +159,8 @@ open.
 #### What is refused, and with which status
 
 The payload must be byte for byte what gno renders, and must pass the checks
-gno makes on a message with neither chain state nor a Go parser, which
+gno makes on a message without chain state and without parsing a package's
+source or its module file, which
 `docs/GNO.instructions.md` lists, with the one it applies in part. A
 well-formed payload chunk (`P1 = 0x01`, `P2 = 0x00` or `0x80`) that reaches
 the app without an open session returns `TX_NO_SESSION` before anything about
@@ -167,7 +171,8 @@ is complete. That is sometimes later than the bytes at fault, so the status is
 that of the first check to fail, not of the first invalid byte:
 
 - JSON syntax and string escaping are checked byte by byte, a key's bytes
-  included: its 33rd byte, a backslash or a non-ASCII byte is refused at once.
+  included: a key holds printable ASCII other than `\`, `<`, `>` and `&`, at
+  most 32 bytes of it, and any other byte, or a 33rd, is refused at once.
   That a key is known and in order is checked when it closes.
 - A string value's length is checked as its bytes arrive: the chunk that
   holds the 513th decoded byte of a memo, or the 257th of a file name, is
@@ -225,7 +230,10 @@ decodes fails `Tx.ValidateBasic`.
 
 A transaction that holds an `m_addpkg` or `m_run` message, or an
 `m_create_session` message that allows `vm/run` or `*`, is refused with
-`PACKAGE_TX_DISABLED` unless the Packages setting is on. Other messages that
+`PACKAGE_TX_DISABLED` unless the Packages setting is on. The setting is read
+when the last chunk arrives: every earlier chunk is acknowledged whatever it
+is, and a setting turned off meanwhile refuses the signature and closes the
+session. Other messages that
 make the chain run code, `m_call` and `m_enable_pkg`, do not need the setting.
 With the setting on, a transaction that holds an `m_addpkg` or `m_run` message
 is reviewed through the blind-signing flow, which warns before the review; the
@@ -246,8 +254,9 @@ whose `std.SignDataPayload` builds these bytes and whose `gnokey sign-data`
 signs them. gno v1.8.0 has neither.
 
 Only `chain_id` and the four fields of `value` vary. The chain ID is not empty.
-The limits of every payload apply first: a value of 513 bytes, a memo
-included, and a review over 3072 bytes return `TX_TOO_LARGE`. Within them, the
+As for every payload, the first check to fail gives the status: a value's
+513th byte, a memo's included, and a review over 3072 bytes return
+`TX_TOO_LARGE` where parsing gets that far. The
 device refuses any other account number, sequence, gas, fee or memo, a
 second message of either kind, and a `data`, `origin` or `purpose` outside the
 rules of `docs/GNO.instructions.md`, all with `TX_PARSING_FAIL`. `signer` must

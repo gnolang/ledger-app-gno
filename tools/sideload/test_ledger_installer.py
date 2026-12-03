@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import types
@@ -216,7 +217,7 @@ class InstallTest(unittest.TestCase):
         bundle_dir = self.script_path.parent
         good = hashlib.sha256(b"app").hexdigest()
         connect = mock.Mock()
-        for app_hash in ("", good.upper(), good[:-1], good + "0", good + "\n", "hash-of-stax", None):
+        for app_hash in ("", good.upper(), good[:-1], good + "0", good + "\n", "hash-of-stax"):
             manifest: dict[str, Any] = {
                 "schema": 1,
                 "app_name": "Gno.land",
@@ -249,6 +250,133 @@ class InstallTest(unittest.TestCase):
         manifest["apps"][0]["app_hash"] = good
         (bundle_dir / "manifest.json").write_text(json.dumps(manifest))
         self.assertEqual(ledger_installer.load_bundle(bundle_dir).apps[0].app_hash, good)
+
+    def manifest(self, **entry_changes: object) -> dict[str, Any]:
+        script = install_script()
+        self.script_path.write_text(script)
+        entry = {
+            "device": "stax",
+            "target_id": "0x33200004",
+            "api_level": "25",
+            "sdk_version": "1.0.0",
+            "app_hash": hashlib.sha256(b"app").hexdigest(),
+            "apdu_file": "stax.apdu",
+            "apdu_sha256": hashlib.sha256(script.encode()).hexdigest(),
+        }
+        return {
+            "schema": 1,
+            "app_name": "Gno.land",
+            "app_version": "1.0.0",
+            "source": {"ref": "local", "commit": "", "official": False},
+            "apps": [{**entry, **entry_changes}],
+        }
+
+    def run_main(self, manifest: object, *options: str) -> tuple[int, str]:
+        """Run the installer's entry point on a bundle directory holding `manifest`; return its status and stderr."""
+        bundle_dir = self.script_path.parent
+        text = manifest if isinstance(manifest, str) else json.dumps(manifest)
+        (bundle_dir / "manifest.json").write_text(text)
+        argv = ["installer", "--bundle", str(bundle_dir), "--yes", *options]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            status = ledger_installer.main()
+        return status, stderr.getvalue()
+
+    def test_script_borrowed_from_another_device_is_refused_before_any_exchange(self) -> None:
+        connect = mock.Mock()
+        for apdu_file in ("flex.apdu", "sub/stax.apdu", "./stax.apdu", "../stax.apdu", ""):
+            for options in ((), ("--uninstall",)):
+                with self.subTest(apdu_file=apdu_file, options=options), mock.patch.object(ledger_installer, "connect", connect):
+                    status, stderr = self.run_main(self.manifest(apdu_file=apdu_file), *options)
+                    self.assertEqual(status, 1)
+                    self.assertIn("the script of stax is not stax.apdu", stderr)
+                    connect.assert_not_called()
+
+    def test_unreadable_bundle_is_reported_as_an_error(self) -> None:
+        manifest_path = self.script_path.parent / "manifest.json"
+        complete = self.manifest()
+        without_field = {key: value for key, value in complete.items() if key != "app_version"}
+        without_source_field = {**complete, "source": {"ref": "local", "commit": ""}}
+        without_entry_field = self.manifest()
+        del without_entry_field["apps"][0]["sdk_version"]
+        cases: dict[str, object] = {
+            "Cannot read the bundle manifest": json.dumps(complete)[:40],
+            "it is not an object": [],
+            "it has no text field 'app_version'": without_field,
+            "its source has no boolean field 'official'": without_source_field,
+            "its source is not an object": {**complete, "source": "local"},
+            "it has no list 'apps'": {**complete, "apps": {}},
+            "a device entry is not an object": {**complete, "apps": ["stax"]},
+            "a device entry has no text field 'sdk_version'": without_entry_field,
+            "a device entry has no text field 'app_hash'": self.manifest(app_hash=None),
+        }
+        connect = mock.Mock()
+        for message, manifest in cases.items():
+            with self.subTest(message=message), mock.patch.object(ledger_installer, "connect", connect):
+                status, stderr = self.run_main(manifest)
+                self.assertEqual(status, 1)
+                self.assertIn(message, stderr)
+                self.assertIn(str(manifest_path), stderr)
+                connect.assert_not_called()
+
+    def test_missing_script_is_reported_as_an_error(self) -> None:
+        manifest = self.manifest()
+        self.script_path.unlink()
+        (self.script_path.parent / "manifest.json").write_text(json.dumps(manifest))
+        argv = ["installer", "--bundle", str(self.script_path.parent), "--yes"]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(ledger_installer.main(), 1)
+        self.assertIn(f"Cannot read the app file {self.script_path}", stderr.getvalue())
+        self.assertEqual(self.dongle.sent, [ledger_installer.GET_DEVICE_INFO_APDU])
+        self.secure_channel.assert_not_called()
+
+    def test_script_that_is_not_a_regular_file_is_not_read(self) -> None:
+        manifest = self.manifest()
+        flex_script = self.script_path.with_name("flex.apdu")
+        self.script_path.rename(flex_script)
+
+        os.symlink(flex_script, self.script_path)
+        status, stderr = self.run_main(manifest)
+        self.assertEqual(status, 1)
+        self.assertIn(f"Cannot read the app file {self.script_path}", stderr)
+        self.assertEqual(self.dongle.sent, [ledger_installer.GET_DEVICE_INFO_APDU])
+        self.secure_channel.assert_not_called()
+
+        with mock.patch.object(ledger_installer.os, "O_NOFOLLOW", 0):
+            status, stderr = self.run_main(manifest)
+        self.assertEqual(status, 1)
+        self.assertIn("it is a symbolic link", stderr)
+        self.secure_channel.assert_not_called()
+
+        self.script_path.unlink()
+        self.script_path.mkdir()
+        status, stderr = self.run_main(manifest)
+        self.assertEqual(status, 1)
+        self.assertIn(f"Cannot read the app file {self.script_path}", stderr)
+        self.secure_channel.assert_not_called()
+
+    def test_schema_must_be_the_integer_1(self) -> None:
+        manifest_path = self.script_path.parent / "manifest.json"
+        without_schema = {key: value for key, value in self.manifest().items() if key != "schema"}
+        for schema in (None, True, 1.0, 2, "1"):
+            with self.subTest(schema=schema):
+                manifest = without_schema if schema is None else {**without_schema, "schema": schema}
+                status, stderr = self.run_main(manifest, "--list")
+                self.assertEqual(status, 1)
+                self.assertIn(f"Unsupported bundle format in {manifest_path}: schema {schema!r}", stderr)
+        self.assertEqual(self.run_main(self.manifest(), "--list"), (0, ""))
+
+    def test_complete_bundle_installs_through_the_entry_point(self) -> None:
+        status, stderr = self.run_main(self.manifest())
+        self.assertEqual((status, stderr), (0, ""))
+        self.assertEqual(len(self.dongle.sent), 1 + len(install_script().splitlines()))
 
     def test_script_of_another_app_is_not_sent(self) -> None:
         self.assert_nothing_sent(install_script(app_name="Bitcoin"), "does not delete the app named 'Gno.land'")

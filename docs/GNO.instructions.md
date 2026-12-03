@@ -92,8 +92,8 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
 - Return a 64-byte `R || S` signature with low-S. tm2 rejects any other length, and both of its
   verifiers reject high-S. Do not return DER.
 - The host puts the signature in the transaction with the signing path's compressed public key,
-  which `GET_PUBLIC_KEY` returns. gno refuses a signature that comes without its key, even for
-  an account whose key is on chain.
+  which `GET_PUBLIC_KEY` returns. A transaction broadcast to a running chain is refused when its signature comes
+  without its key, even for an account whose key is on chain.
 
 ## Messages
 
@@ -118,7 +118,8 @@ A transaction holds 1 to 8 messages (the 8 is the device's limit).
 The device aims to sign only what a chain could execute as shown. Short of the chain's state it
 cannot be sure: a one-gas transaction and a package of exactly the size limit pass its checks
 and fail on any chain. Beyond the exact bytes, it applies
-the checks gno makes on a message with neither chain state nor a Go parser
+the checks gno makes on a message without chain state and without parsing a package's source
+or its module file
 (`src/tx/rules.rs`):
 
 - each message's `ValidateBasic`;
@@ -138,9 +139,10 @@ One of those checks is applied in part: a function name's non-ASCII characters a
 classified, as letters or by case (see `m_call` below). And like gno, the device does not check
 that a session key is a point of the curve.
 
-The device does not apply what needs chain state or a Go parser: balances, existing accounts and
-sessions, the block time, the chain's domain, policies and parameters, and anything about a
-package's source, down to the `package` clause of each file. A signature the device gives can
+The device does not apply what needs chain state or a parser of Go or of TOML: balances, existing
+accounts and sessions, the block time, the chain's domain, policies and parameters, anything
+about a package's source, down to the `package` clause of each file, and the contents of its
+`gnomod.toml`, which gno parses and can refuse (a malformed file, a `replace` directive). A signature the device gives can
 still be refused by the chain for those reasons.
 
 - `bank.MsgMultiSend` has a handler but is **not** amino-registered, so no transaction can carry
@@ -232,8 +234,9 @@ still be refused by the chain for those reasons.
   (`MaxSessionsPerAccount`), a session key the account already has, and a key whose address is
   another existing account's.
 - **Spending.** `spend_limit`, when present, is a valid non-empty coin set. Absent, it is shown
-  as "None (cannot spend)": gno counts gas fees against the limit, so such a session cannot pay
-  a fee either. `spend_period`, when present, is from 1 to 2,592,000 seconds (30 days,
+  as "None (cannot spend your coins)": gno counts gas fees against the limit, so such a session cannot pay
+  a fee either. The limit is on the account's own coins: a session allowed to call a realm can
+  still make that realm pay out of the realm's coins. `spend_period`, when present, is from 1 to 2,592,000 seconds (30 days,
   `MaxSpendPeriod`). Absent with a limit, the limit is a lifetime one, shown as "Lifetime (never
   resets)". Absent without a limit, nothing is shown for it.
 - **Reach.** The device manages the sessions of its own account. It cannot act as another
@@ -338,7 +341,9 @@ works like this:
 7. **Gate.** A transaction that holds an `m_addpkg` or `m_run` message, or an `m_create_session`
    that allows `vm/run` or `*`, is refused with `PACKAGE_TX_DISABLED` unless the "Packages"
    setting is on (`Review::runs_code`). `m_call` and `m_enable_pkg` also make the chain run code,
-   and do not need the setting: what they run is on chain already, or named by its hash. NVM
+   and do not need the setting: what they run is on chain already, or named by its hash. The setting is
+   read when the last chunk arrives, so one turned off while a payload streams refuses it then,
+   and the session closes. NVM
    starts zeroed, so the setting is off until the user enables it. When it is on, a transaction
    that holds a package message is reviewed, whole, through the SDK's blind-signing flow
    (`NbglReview::blind`), which warns first; any other transaction is reviewed in clear.
@@ -605,7 +610,7 @@ A session allowed `vm/run` gets a warning and needs the Packages setting.
 
 ### Create session (risky settings)
 
-Warnings for `*` allow-paths (which include scripts, so the Packages setting is needed) and no expiry; an absent spend limit shows as "None (cannot spend)".
+Warnings for `*` allow-paths (which include scripts, so the Packages setting is needed) and no expiry; an absent spend limit shows as "None (cannot spend your coins)".
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_clear_create_session_minimal/00000.png" width="96" alt="test_sign_clear_create_session_minimal 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_create_session_minimal/00001.png" width="96" alt="test_sign_clear_create_session_minimal 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_create_session_minimal/00002.png" width="96" alt="test_sign_clear_create_session_minimal 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_create_session_minimal/00003.png" width="96" alt="test_sign_clear_create_session_minimal 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_create_session_minimal/00004.png" width="96" alt="test_sign_clear_create_session_minimal 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_create_session_minimal/00005.png" width="96" alt="test_sign_clear_create_session_minimal 5"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_create_session_minimal/00006.png" width="96" alt="test_sign_clear_create_session_minimal 6"></p>
 

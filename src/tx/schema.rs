@@ -217,7 +217,7 @@ pub static SIGN_DOC: &[Entry] = &[
     req("sequence", Node::Str(Leaf::Sequence)),
 ];
 
-pub static FILE: &[Entry] = &[
+static FILE: &[Entry] = &[
     req("body", Node::Str(Leaf::FileBody)),
     req("name", Node::Str(Leaf::FileName)),
 ];

@@ -12,6 +12,8 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +27,7 @@ from ledgerblue.hexLoader import HexLoader
 
 MANIFEST_NAME = "manifest.json"
 MANIFEST_SCHEMA = 1
+ENTRY_FIELDS = ("device", "target_id", "api_level", "sdk_version", "app_hash", "apdu_file", "apdu_sha256")
 
 # Dashboard "get device info" command: the response starts with the 4-byte target ID.
 GET_DEVICE_INFO_APDU = bytes([0xE0, 0x01, 0x00, 0x00, 0x00])
@@ -98,45 +101,86 @@ def default_bundle_dir() -> Path:
 
 
 def load_bundle(bundle_dir: Path) -> Bundle:
+    """Read and check the manifest of a bundle. Every refusal is an `InstallerError` that names the manifest."""
     manifest_path = bundle_dir / MANIFEST_NAME
+
+    def require(condition: object, problem: str) -> None:
+        if not condition:
+            raise InstallerError(f"Invalid bundle manifest {manifest_path}: {problem}.")
+
+    def require_strings(holder: object, what: str, fields: tuple[str, ...]) -> None:
+        if not isinstance(holder, dict):
+            raise InstallerError(f"Invalid bundle manifest {manifest_path}: {what} is not an object.")
+        for field in fields:
+            require(isinstance(holder.get(field), str), f"{what} has no text field {field!r}")
+
     if not manifest_path.is_file():
         raise InstallerError(f"No app bundle found ({manifest_path} is missing).")
-    manifest = json.loads(manifest_path.read_text())
-    if manifest.get("schema") != MANIFEST_SCHEMA:
-        raise InstallerError(f"Unsupported bundle format (schema {manifest.get('schema')!r}).")
+    try:
+        manifest = json.loads(manifest_path.read_bytes())
+    except (OSError, ValueError) as e:
+        raise InstallerError(f"Cannot read the bundle manifest {manifest_path} ({e}).") from e
+    require(isinstance(manifest, dict), "it is not an object")
+    schema = manifest.get("schema")
+    # `True` and `1.0` equal 1 without being the integer the bundler writes.
+    if type(schema) is not int or schema != MANIFEST_SCHEMA:
+        raise InstallerError(
+            f"Unsupported bundle format in {manifest_path}: schema {schema!r}, where this installer reads {MANIFEST_SCHEMA}."
+        )
+    require_strings(manifest, "it", ("app_name", "app_version"))
     if manifest["app_name"] != APP_NAME:
         raise InstallerError(f"This bundle is for {manifest['app_name']!r}: this installer only handles {APP_NAME!r}.")
-    try:
-        target_ids = [check_target(entry["device"], entry["target_id"]) for entry in manifest["apps"]]
-    except ValueError as e:
-        raise InstallerError(f"Invalid bundle: {e}.") from e
-    if len(set(target_ids)) != len(target_ids):
-        raise InstallerError("Invalid bundle: it holds two entries for one device.")
-    if not all(isinstance(entry["app_hash"], str) and APP_HASH.fullmatch(entry["app_hash"]) for entry in manifest["apps"]):
-        raise InstallerError("Invalid bundle: an app identifier is not 64 lowercase hexadecimal characters.")
-    apps = [
-        AppEntry(
-            device=entry["device"],
-            target_id=target_id,
-            api_level=entry["api_level"],
-            sdk_version=entry["sdk_version"],
-            app_hash=entry["app_hash"],
-            apdu_path=bundle_dir / entry["apdu_file"],
-            apdu_sha256=entry["apdu_sha256"],
+    source = manifest.get("source")
+    require_strings(source, "its source", ("ref", "commit"))
+    require(isinstance(source.get("official"), bool), "its source has no boolean field 'official'")
+    entries = manifest.get("apps")
+    require(isinstance(entries, list), "it has no list 'apps'")
+
+    apps: list[AppEntry] = []
+    for entry in entries:
+        require_strings(entry, "a device entry", ENTRY_FIELDS)
+        try:
+            target_id = check_target(entry["device"], entry["target_id"])
+        except ValueError as e:
+            raise InstallerError(f"Invalid bundle manifest {manifest_path}: {e}.") from e
+        require(all(app.target_id != target_id for app in apps), "it holds two entries for one device")
+        require(APP_HASH.fullmatch(entry["app_hash"]), "an app identifier is not 64 lowercase hexadecimal characters")
+        # The bundler names each script after its device, so an entry cannot borrow another device's script.
+        require(entry["apdu_file"] == f"{entry['device']}.apdu", f"the script of {entry['device']} is not {entry['device']}.apdu")
+        apps.append(
+            AppEntry(
+                device=entry["device"],
+                target_id=target_id,
+                api_level=entry["api_level"],
+                sdk_version=entry["sdk_version"],
+                app_hash=entry["app_hash"],
+                apdu_path=bundle_dir / f"{entry['device']}.apdu",
+                apdu_sha256=entry["apdu_sha256"],
+            )
         )
-        for entry, target_id in zip(manifest["apps"], target_ids, strict=True)
-    ]
-    source = Source(
-        ref=manifest["source"]["ref"],
-        commit=manifest["source"]["commit"],
-        official=manifest["source"]["official"] is True,
-    )
-    return Bundle(app_name=manifest["app_name"], app_version=manifest["app_version"], source=source, apps=apps)
+    bundle_source = Source(ref=source["ref"], commit=source["commit"], official=source["official"])
+    return Bundle(app_name=manifest["app_name"], app_version=manifest["app_version"], source=bundle_source, apps=apps)
+
+
+def read_regular_file(path: Path) -> bytes:
+    """Read `path` if it is a regular file itself, not a symlink to one."""
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
+    # Windows has no O_NOFOLLOW.
+    if not no_follow and os.path.islink(path):
+        raise OSError("it is a symbolic link")
+    fd = os.open(path, os.O_RDONLY | no_follow | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError("it is not a regular file")
+        return f.read()
 
 
 def read_verified_apdus(app: AppEntry, app_name: str) -> list[bytes]:
     """Read the install script, refusing it unless it matches the manifest checksum and fully installs `app_name`."""
-    content = app.apdu_path.read_bytes()
+    try:
+        content = read_regular_file(app.apdu_path)
+    except OSError as e:
+        raise InstallerError(f"Cannot read the app file {app.apdu_path} ({e}). Download the installer again.") from e
     if hashlib.sha256(content).hexdigest() != app.apdu_sha256:
         raise InstallerError(f"The app file {app.apdu_path.name} is corrupted (checksum mismatch). Download the installer again.")
     try:

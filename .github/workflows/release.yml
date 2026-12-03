@@ -9,7 +9,8 @@ permissions:
 
 jobs:
   # A release is cut only from a commit whose tests pass in this very run,
-  # since the build takes the latest ledger_device_sdk.
+  # since the build takes the latest ledger_device_sdk. Ledger's release
+  # workflow then builds that commit again for the binaries it publishes.
   functional-tests:
     name: Build and functional tests
     uses: ./.github/workflows/build_and_functional_tests.yml

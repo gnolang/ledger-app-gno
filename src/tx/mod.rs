@@ -145,7 +145,6 @@ enum Scope {
     Plain,
     Message,
     Package,
-    File,
 }
 
 #[derive(Default)]
@@ -994,7 +993,7 @@ impl<H: Hashes> Parser<H> {
             if !self.message.seen_spend_limit {
                 self.push(
                     "Spend limit",
-                    String::from("None (cannot spend)"),
+                    String::from("None (cannot spend your coins)"),
                     rank::SPEND_LIMIT,
                 )?;
             } else if !self.message.seen_spend_period {
@@ -1118,7 +1117,6 @@ impl<H: Hashes> Sink for Parser<H> {
         let scope = match (entries, typed) {
             (_, Some(Typed::Message)) => Scope::Message,
             (e, _) if core::ptr::eq(e, schema::PACKAGE) => Scope::Package,
-            (e, _) if core::ptr::eq(e, schema::FILE) => Scope::File,
             _ => Scope::Plain,
         };
         if scope == Scope::Package {
@@ -1168,7 +1166,7 @@ impl<H: Hashes> Sink for Parser<H> {
         match scope {
             Scope::Message => self.end_message(),
             Scope::Package => self.end_package(),
-            Scope::Plain | Scope::File => Ok(()),
+            Scope::Plain => Ok(()),
         }
     }
 

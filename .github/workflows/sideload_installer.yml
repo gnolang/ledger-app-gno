@@ -234,9 +234,15 @@ jobs:
           require_own_build() {
             local release
             release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$1")
+            local built tagged
+            # The marker records the commit the release was built from, which
+            # is where its tag was put: a tag moved since is not ours either.
+            built=$(jq -r .body <<< "${release}" \
+              | sed -n "s|^<!-- sideload-installer development build of $2 at \([0-9a-f]\{40\}\) -->.*|\1|p")
+            tagged=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$1" --jq '.object.type + " " + .object.sha')
             if [[ "$(jq -r .prerelease <<< "${release}")" != "true" ]] \
               || [[ "$(jq -r .author.login <<< "${release}")" != "github-actions[bot]" ]] \
-              || ! jq -r .body <<< "${release}" | grep -qF "<!-- sideload-installer development build of $2 -->"; then
+              || [[ -z "${built}" ]] || [[ "${tagged}" != "commit ${built}" ]]; then
               echo "::error::$1 is not this workflow's development build of $2; it is left as it is" >&2
               exit 1
             fi
@@ -255,7 +261,7 @@ jobs:
             exit 1
           fi
           cat > notes.md <<EOF
-          <!-- sideload-installer development build of ${SOURCE_REF} -->
+          <!-- sideload-installer development build of ${SOURCE_REF} at ${BUILD_SHA} -->
           > [!WARNING]
           > **Development build, not an official release.** Built from ${SOURCE_REF} at commit ${BUILD_SHA}.
           > It may contain unfinished, untested or unreviewed code: install it on a test device only.

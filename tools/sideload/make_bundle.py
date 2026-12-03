@@ -71,29 +71,36 @@ def write_bundle(out_dir: Path, files: dict[str, bytes]) -> None:
     """
     if not DIR_FD_SUPPORTED:
         raise SystemExit("make_bundle.py needs Linux or macOS: this system cannot create files relative to an open directory")
-    # Not `resolve()`, which would follow a symlink given as the output.
-    out_dir = Path(os.path.abspath(out_dir))
     refusal = f"Refusing to write into {out_dir}: it is not an empty directory. Remove the old bundle or choose another directory"
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(FileExistsError):
         out_dir.mkdir()
     try:
+        # The path is used as given: normalising `link/../bundle` would name another directory.
         dir_fd = os.open(out_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         raise SystemExit(refusal) from None
     try:
         if os.listdir(dir_fd):
             raise SystemExit(refusal)
+        name = ""
         try:
             for name, content in files.items():
                 fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd)
                 with os.fdopen(fd, "wb") as f:
                     f.write(content)
         except BaseException as e:
+            cause = "it already exists and was left as it is" if isinstance(e, FileExistsError) else repr(e)
             raise SystemExit(
-                f"Could not write the bundle ({e!r}). {out_dir} holds an incomplete bundle, which the installer "
-                f"refuses because {MANIFEST_NAME} is written last: remove that directory yourself"
+                f"Could not write {out_dir / name}: {cause}. Nothing was removed. "
+                f"Look at what {out_dir} holds, and build into a new, empty directory"
             ) from None
+        try:
+            moved = not os.path.samestat(os.stat(out_dir, follow_symlinks=False), os.fstat(dir_fd))
+        except OSError:
+            moved = True
+        if moved:
+            raise SystemExit(f"The bundle was written, but its directory is no longer at {out_dir}: it was moved meanwhile")
     finally:
         os.close(dir_fd)
 

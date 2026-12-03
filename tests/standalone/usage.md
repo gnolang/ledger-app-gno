@@ -69,7 +69,9 @@ Standard useful pytest options
     -v              formats the test summary in a readable way
     -s              do not capture what the tests print
     --log-cli-level=INFO  show the log, APDUs included, as the tests run
-    -k <expression> only run the tests whose name or parameters match the expression
+    -k <expression> only run the tests matching the expression, which is compared with their
+                    names, parameters, module and markers: -k test_sign_cmd runs that whole
+                    file. For one flow, give its node ID, as docs/GNO.instructions.md shows
     --tb=short      in case of errors, formats the test traceback in a readable way
 ```
 

@@ -193,8 +193,9 @@ impl Lexer {
                     sink.key(&self.key[..self.key_len])?;
                     State::Colon
                 }
-                // Keys are schema names: printable ASCII, never escaped.
-                0x20..=0x7e if b != b'\\' => {
+                // Keys are schema names: printable ASCII, never escaped, and
+                // without the three characters Go would escape.
+                0x20..=0x7e if !matches!(b, b'\\' | b'<' | b'>' | b'&') => {
                     if self.key_len == MAX_KEY_LEN {
                         return Err(Error::UnknownKey);
                     }

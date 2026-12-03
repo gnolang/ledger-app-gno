@@ -24,19 +24,27 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The settings as stored. A store that was never written, as a freshly
+    /// loaded app's can be, is first given its zeroes: reading it otherwise
+    /// panics in the SDK.
+    fn stored() -> [u8; SETTINGS_SIZE] {
+        let data = &raw mut DATA;
+        // SAFETY: the app is single-threaded and nothing else holds DATA.
+        let storage = unsafe { (*data).get_mut() };
+        *storage.get_or_init(&[0u8; SETTINGS_SIZE])
+    }
+
     #[allow(unused)]
     pub fn get_element(&self, index: usize) -> u8 {
-        let data = &raw const DATA;
-        let storage = unsafe { (*data).get_ref() };
-        let settings = storage.get_ref();
-        settings[index]
+        Self::stored()[index]
     }
 
     #[allow(unused)]
     pub fn set_element(&self, index: usize, value: u8) {
+        let mut updated_data = Self::stored();
         let data = &raw mut DATA;
+        // SAFETY: as in `stored`.
         let storage = unsafe { (*data).get_mut() };
-        let mut updated_data = *storage.get_ref();
         updated_data[index] = value;
         unsafe {
             storage.update(&updated_data);

@@ -270,7 +270,7 @@ fn sessions() {
             ("Session key", &session_key),
             ("Allowed", "*"),
             ("Expires", "Never"),
-            ("Spend limit", "None (cannot spend)"),
+            ("Spend limit", "None (cannot spend your coins)"),
         ])[..]
     );
 
@@ -780,6 +780,23 @@ fn display_escapes_unprintable_bytes() {
     let f = fields(&parse(&v.address, &doc).unwrap());
     let memo = f.iter().find(|(n, _)| n == "Memo").unwrap();
     assert_eq!(memo.1, "a\\x0ab\\\\c\\xc3\\xa9");
+}
+
+#[test]
+fn a_key_is_refused_at_the_byte_gno_would_escape() {
+    // No key holds a character Go's encoder escapes, so the chunk that
+    // brings one is refused, before the key closes.
+    let v = vectors();
+    let doc = case(&v, "send");
+    let at = doc.find("\"memo\"").unwrap() + 2;
+    for byte in [b'&', b'<', b'>', b'\\', 0x7f, 0xc3] {
+        let mut p = Parser::<HostHashes>::new(signer(&v.address));
+        assert_eq!(p.feed(&doc.as_bytes()[..at]), Ok(()));
+        assert_eq!(p.feed(&[byte]), Err(Error::Syntax), "{byte:#x}");
+    }
+    let mut p = Parser::<HostHashes>::new(signer(&v.address));
+    assert_eq!(p.feed(&doc.as_bytes()[..at]), Ok(()));
+    assert_eq!(p.feed(b"e"), Ok(()));
 }
 
 #[test]

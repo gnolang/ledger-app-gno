@@ -257,8 +257,8 @@ class MakeBundleTest(unittest.TestCase):
                     before = self.out_dir.stat()
                 with self.assertRaises(SystemExit) as raised:
                     self.bundle_with_a_hook_at("stax.apdu", fail)
-                self.assertIn(f"{self.out_dir} holds an incomplete bundle", str(raised.exception))
-                self.assertIn("remove that directory yourself", str(raised.exception))
+                self.assertIn(f"Could not write {self.out_dir / 'stax.apdu'}: OSError", str(raised.exception))
+                self.assertIn(f"Nothing was removed. Look at what {self.out_dir} holds", str(raised.exception))
                 self.assertEqual(snapshot(self.out_dir), {"nanos2.apdu": install_script().encode()})
                 if existing:
                     after = self.out_dir.stat()
@@ -271,38 +271,68 @@ class MakeBundleTest(unittest.TestCase):
         def take_with_a_symlink(path: Path) -> None:
             os.symlink(self.foreign, path)
 
-        for take in (take_with_a_file, take_with_a_symlink):
+        def take_with_a_complete_bundle(path: Path) -> None:
+            path.write_text("keep me")
+            (path.parent / "manifest.json").write_text("{}")
+
+        for take in (take_with_a_file, take_with_a_symlink, take_with_a_complete_bundle):
             with self.subTest(take=take.__name__):
                 self.setUp()
                 self.foreign = self.root / "foreign.txt"
                 self.foreign.write_text("keep me")
                 with self.assertRaises(SystemExit) as raised:
                     self.bundle_with_a_hook_at("stax.apdu", take)
-                self.assertIn(f"{self.out_dir} holds an incomplete bundle", str(raised.exception))
-                self.assertEqual(sorted(p.name for p in self.out_dir.iterdir()), ["nanos2.apdu", "stax.apdu"])
+                message = str(raised.exception)
+                self.assertIn(f"Could not write {self.out_dir / 'stax.apdu'}: it already exists and was left as it is", message)
+                self.assertIn(f"Nothing was removed. Look at what {self.out_dir} holds", message)
+                self.assertIn("build into a new, empty directory", message)
+                self.assertNotIn("incomplete", message)
+                self.assertNotIn("installer", message)
+                names = sorted(p.name for p in self.out_dir.iterdir())
+                completed = take is take_with_a_complete_bundle
+                self.assertEqual(names, [*(["manifest.json"] if completed else []), "nanos2.apdu", "stax.apdu"])
+                self.assertEqual((self.out_dir / "manifest.json").read_text() if completed else "{}", "{}")
                 self.assertEqual((self.out_dir / "stax.apdu").read_text(), "keep me")
                 self.assertEqual((self.out_dir / "stax.apdu").is_symlink(), take is take_with_a_symlink)
                 self.assertEqual(self.foreign.read_text(), "keep me")
 
     def test_output_path_swapped_during_the_build_does_not_redirect_files(self) -> None:
-        moved = self.out_dir.parent / "moved"
-        elsewhere = self.out_dir.parent / "elsewhere"
-
         def swap(path: Path) -> None:
-            self.out_dir.rename(moved)
-            elsewhere.mkdir()
-            os.symlink(elsewhere, self.out_dir, target_is_directory=True)
+            self.out_dir.rename(self.out_dir.parent / "moved")
+            (self.out_dir.parent / "elsewhere").mkdir()
+            os.symlink(self.out_dir.parent / "elsewhere", self.out_dir, target_is_directory=True)
 
-        for existing in (False, True):
-            with self.subTest(existing=existing):
-                self.setUp()
-                moved = self.out_dir.parent / "moved"
-                elsewhere = self.out_dir.parent / "elsewhere"
-                if existing:
-                    self.out_dir.mkdir(parents=True)
-                self.bundle_with_a_hook_at("stax.apdu", swap)
-                self.assertEqual(sorted(snapshot(moved)), ["manifest.json", "nanos2.apdu", "stax.apdu"])
-                self.assertEqual(list(elsewhere.iterdir()), [])
+        def move_away(path: Path) -> None:
+            self.out_dir.rename(self.out_dir.parent / "moved")
+
+        for change in (swap, move_away):
+            for existing in (False, True):
+                with self.subTest(change=change.__name__, existing=existing):
+                    self.setUp()
+                    if existing:
+                        self.out_dir.mkdir(parents=True)
+                    with self.assertRaises(SystemExit) as raised:
+                        self.bundle_with_a_hook_at("stax.apdu", change)
+                    self.assertIn(f"its directory is no longer at {self.out_dir}", str(raised.exception))
+                    moved = self.out_dir.parent / "moved"
+                    self.assertEqual(sorted(snapshot(moved)), ["manifest.json", "nanos2.apdu", "stax.apdu"])
+                    if change is swap:
+                        self.assertEqual(list((self.out_dir.parent / "elsewhere").iterdir()), [])
+
+    def test_output_path_is_used_as_given(self) -> None:
+        add_build(self.target_dir, "stax", "stax", "0x33200004")
+        real_parent = self.root / "other"
+        (real_parent / "sub").mkdir(parents=True)
+        self.out_dir.parent.mkdir()
+        os.symlink(real_parent / "sub", self.out_dir.parent / "link", target_is_directory=True)
+        given = self.out_dir.parent / "link" / ".." / "bundle"
+
+        argv = ["make_bundle.py", str(self.target_dir), str(given)]
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(make_bundle.main(), 0)
+        self.assertIn(f"written to {given}", stdout.getvalue())
+        self.assertEqual(sorted(snapshot(real_parent / "bundle")), ["manifest.json", "stax.apdu"])
+        self.assertFalse(self.out_dir.exists())
 
     def test_system_without_directory_descriptors_is_refused(self) -> None:
         add_build(self.target_dir, "stax", "stax", "0x33200004")
@@ -310,11 +340,17 @@ class MakeBundleTest(unittest.TestCase):
             self.assert_refused(LOCAL, "needs Linux or macOS")
         self.assertFalse(self.out_dir.exists())
 
-    def test_written_files_are_not_executable_or_writable_by_others(self) -> None:
-        add_build(self.target_dir, "stax", "stax", "0x33200004")
-        self.bundle(LOCAL)
-        for path in self.out_dir.iterdir():
-            self.assertEqual(path.stat().st_mode & 0o133, 0)
+    def test_written_files_have_mode_0644_less_the_umask(self) -> None:
+        previous_umask = os.umask(0)
+        self.addCleanup(os.umask, previous_umask)
+        for umask, mode in ((0, 0o644), (0o077, 0o600), (0o027, 0o640)):
+            with self.subTest(umask=oct(umask)):
+                self.setUp()
+                add_build(self.target_dir, "stax", "stax", "0x33200004")
+                os.umask(umask)
+                self.bundle(LOCAL)
+                modes = {path.name: path.stat().st_mode & 0o777 for path in self.out_dir.iterdir()}
+                self.assertEqual(modes, {"manifest.json": mode, "stax.apdu": mode})
 
     def test_another_app_is_refused(self) -> None:
         stax = add_build(self.target_dir, "stax", "stax", "0x33200004", script=install_script(app_name="Bitcoin")) / ELF_NAME

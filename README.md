@@ -9,7 +9,8 @@ proofs, for Nano X, Nano S+, Stax, Flex and Apex P.
   2,147,483,647.
 * Streams the amino sign doc, so payload size is not bounded by device RAM, and accepts only
   the exact bytes gno produces for the supported message types, and only messages that pass the
-  checks gno makes with neither chain state nor a Go parser. `docs/GNO.instructions.md` lists
+  checks gno makes without chain state and without parsing a package's source or its module
+  file. `docs/GNO.instructions.md` lists
   them, and the one it applies in part: the non-ASCII characters of a called function's name
   are not classified.
 * Clear-signs bank sends, realm calls, package approval and rejection, and the creation and
@@ -172,7 +173,12 @@ binaries and load the app without git, Docker or Python, on the same four device
   the description should give.
 - `main` holds released code. A release merges `develop` into `main` with a merge commit, and a
   tag `x.y.z` on it triggers the release workflow. That is a convention: the workflow builds
-  whatever commit the tag names, after that commit's host and functional tests pass.
+  whatever commit the tag names, after that commit's host and functional tests pass. The
+  binaries published are a second build of that commit by Ledger's release workflow, not the
+  files the tests ran: each build pulls the builder image and the latest `ledger_device_sdk`
+  again, so either can differ between the two. Before pushing a tag, check that it equals the
+  `version` of `Cargo.toml` at that commit: the release workflow publishes nothing otherwise,
+  and rerunning it does not help.
 - The version has three numbers from 0 to 255, as `GET_VERSION` reports one byte for each.
 
 ## Continuous Integration

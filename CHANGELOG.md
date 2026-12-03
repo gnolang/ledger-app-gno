@@ -43,7 +43,8 @@ three numbers from 0 to 255 and no suffix, since `GET_VERSION` reports one byte 
 
 - Only payloads gno itself renders are signed: canonical Go JSON string escaping and valid UTF-8,
   valid tm2 coins with denominations of at most 274 bytes, and, in a transaction, a fee of exactly one positive coin.
-- Messages that gno's stateless checks refuse are refused before any review: gas over `2^60 - 1`,
+- Messages that gno's stateless checks refuse are refused before any review, short of what
+  takes a parser of Go source or of a module file: gas over `2^60 - 1`,
   no fee, a chain ID over 50 bytes, a send to the zero address, a call to a path that is not a
   realm or to a name that is not an identifier, an approval without a package, a session without
   1 to 8 valid allow-paths, with a period over 30 days or with the account's own key, and a
@@ -59,7 +60,7 @@ three numbers from 0 to 255 and no suffix, since `GET_VERSION` reports one byte 
 - Review text whose length the payload sets is charged against its budget before its displayed
   form is rendered or kept, so hostile payloads are refused instead of exhausting the heap.
   Before the charge a value sits only in bounded scratch space.
-- A transaction's gas limit is not zero. A called function is exported. The path of a
+- A transaction's gas limit is not zero. A called function is exported, as far as its ASCII characters tell. The path of a
   deployment, and the one an `m_call`, `m_enable_pkg` or `m_reject_pkg` names, is at most 256
   bytes and under a domain a chain can have; an approval or a rejection names a path a
   deployment can have. The file names and bodies of a transaction's packages are at most

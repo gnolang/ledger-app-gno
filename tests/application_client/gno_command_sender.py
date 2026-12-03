@@ -32,8 +32,9 @@ class P2(IntEnum):
 class Errors(IntEnum):
     """The app's status words, as the table of docs/APDU.md lists them;
     test_status_words.py keeps the two and `AppSW` in src/main.rs in step.
-    Statuses of the SDK and the operating system, such as 0x5515 on a locked
-    device, are not here."""
+    The SDK sends two of them on its own as well (0x6901, 0x6E03), and what a
+    host does next depends on who answered. Statuses only the SDK or the
+    operating system send, such as 0x5515 on a locked device, are not here."""
 
     SW_OK = 0x9000
     SW_COMMAND_NOT_ACCEPTED = 0x6901
