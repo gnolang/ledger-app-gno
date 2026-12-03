@@ -233,6 +233,9 @@ fn enable_and_reject_package() {
             "Approval is not pinned to a submission".into()
         )
     );
+    // Zero is no height, and is not shown as one.
+    let height = f.iter().find(|(n, _)| n == "Submitted at").unwrap();
+    assert_eq!(height.1, "Any block (not pinned)");
 }
 
 #[test]
@@ -432,7 +435,7 @@ fn package_review_highlights_executed_source() {
             ("Import", "strings"),
             ("Import", "chain/banker"),
             ("Import", "chain/runtime"),
-            ("Import", "gno.land/p/nt/ufmt"),
+            ("Import", "gno.land/p/nt/ufmt/v0"),
             (
                 "Address in code",
                 "g1jvelajgq7ue8ns4zjj32xvxwkazww89rf6cwuc"
@@ -442,12 +445,12 @@ fn package_review_highlights_executed_source() {
             ("File", "README.md (74 bytes)"),
             ("File", "gnomod.toml (46 bytes)"),
             ("File", "render.gno (97 bytes)"),
-            ("File", "tipjar.gno (618 bytes)"),
+            ("File", "tipjar.gno (604 bytes)"),
             ("File", "tipjar_test.gno (132 bytes)"),
-            ("Source size", "967 bytes"),
+            ("Source size", "953 bytes"),
             (
                 "Fingerprint",
-                "3f83d1bccf693d2d372e2945140615abb1ad5beb5f3b739a04f1401fb59100c0"
+                "fce878ea9dc0db953d1403ed93a7bbe4341e4871445e08b7b6b046bef38e2f1d"
             ),
         ])[..]
     );
@@ -513,7 +516,7 @@ fn source_scanner_resists_evasion() {
     let v = vectors();
     let treasurer = "g1jvelajgq7ue8ns4zjj32xvxwkazww89rf6cwuc";
     let me = format!("{} (you)", v.address);
-    let base = ["chain/banker", "chain/runtime", "gno.land/p/nt/ufmt"];
+    let base = ["chain/banker", "chain/runtime", "gno.land/p/nt/ufmt/v0"];
     let expect_imports = |extra: &[&str]| {
         let mut all: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
         all.extend(base.iter().map(|s| s.to_string()));
@@ -797,6 +800,59 @@ fn a_key_is_refused_at_the_byte_gno_would_escape() {
     let mut p = Parser::<HostHashes>::new(signer(&v.address));
     assert_eq!(p.feed(&doc.as_bytes()[..at]), Ok(()));
     assert_eq!(p.feed(b"e"), Ok(()));
+}
+
+#[test]
+fn text_that_cannot_become_valid_is_refused_where_it_goes_wrong() {
+    let v = vectors();
+    let doc = case(&v, "send_memo");
+    let memo = doc.find("\"memo\":\"").unwrap() + "\"memo\":\"".len();
+    let fed = |bytes: &[u8]| {
+        let mut p = Parser::<HostHashes>::new(signer(&v.address));
+        p.feed(&doc.as_bytes()[..memo]).unwrap();
+        bytes.iter().position(|b| p.feed(&[*b]).is_err())
+    };
+    // The index of the first byte refused, None when all are taken.
+    for (bytes, refused) in [
+        // Valid characters, split anywhere.
+        (&b"\xc3\xa9"[..], None),
+        (&b"\xe0\xa0\x80"[..], None),
+        (&b"\xed\x9f\xbf"[..], None),
+        (&b"\xf0\x90\x80\x80"[..], None),
+        (&b"\xf4\x8f\xbf\xbf"[..], None),
+        // Overlong forms, surrogates and values past U+10FFFF: the second byte.
+        (&b"\xe0\x80"[..], Some(1)),
+        (&b"\xe0\x9f"[..], Some(1)),
+        (&b"\xed\xa0"[..], Some(1)),
+        (&b"\xf0\x8f"[..], Some(1)),
+        (&b"\xf4\x90"[..], Some(1)),
+        (&b"\xc3\x28"[..], Some(1)),
+        (&b"\xc0"[..], Some(0)),
+        (&b"\xf5"[..], Some(0)),
+        // The line and paragraph separators, raw: their last byte.
+        (&b"\xe2\x80\xa8"[..], Some(2)),
+        // Escapes gno writes.
+        (&b"\\u0000"[..], None),
+        (&b"\\u001f"[..], None),
+        (&b"\\u0026"[..], None),
+        (&b"\\u003c"[..], None),
+        (&b"\\u003e"[..], None),
+        (&b"\\u2028"[..], None),
+        (&b"\\u2029"[..], None),
+        // And prefixes of none: the first digit that rules them all out.
+        (&b"\\uf"[..], Some(2)),
+        (&b"\\u1"[..], Some(2)),
+        (&b"\\u01"[..], Some(3)),
+        (&b"\\u21"[..], Some(3)),
+        (&b"\\u004"[..], Some(4)),
+        (&b"\\u203"[..], Some(4)),
+        (&b"\\u0041"[..], Some(4)),
+        (&b"\\u0008"[..], Some(5)),
+        (&b"\\u202a"[..], Some(5)),
+        (&b"\\u001F"[..], Some(5)),
+    ] {
+        assert_eq!(fed(bytes), refused, "{bytes:x?}");
+    }
 }
 
 #[test]

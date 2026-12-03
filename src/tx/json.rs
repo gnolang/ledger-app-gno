@@ -130,7 +130,16 @@ impl Lexer {
     /// encoding: printable, not one Go escapes, and part of valid UTF-8.
     fn raw_string_byte(&mut self, b: u8) -> Result<(), Error> {
         if self.utf8_need > 0 {
-            if b & 0xc0 != 0x80 {
+            // The second byte's range depends on the first, which rules out
+            // overlong forms, surrogates and values past U+10FFFF at once.
+            let range = match (self.utf8_len, self.utf8[0]) {
+                (1, 0xe0) => 0xa0..=0xbf,
+                (1, 0xed) => 0x80..=0x9f,
+                (1, 0xf0) => 0x90..=0xbf,
+                (1, 0xf4) => 0x80..=0x8f,
+                _ => 0x80..=0xbf,
+            };
+            if !range.contains(&b) {
                 return Err(Error::InvalidEncoding);
             }
             self.utf8[self.utf8_len] = b;
@@ -245,6 +254,17 @@ impl Lexer {
                     _ => return Err(Error::InvalidEncoding),
                 } as u32;
                 let acc = (acc << 4) | nibble;
+                // Go writes `\u` for few characters: a prefix none of them
+                // has is refused as it arrives.
+                let possible = match digits {
+                    0 => matches!(acc, 0x0 | 0x2),
+                    1 => matches!(acc, 0x00 | 0x20),
+                    2 => matches!(acc, 0x000..=0x003 | 0x202),
+                    _ => true,
+                };
+                if !possible {
+                    return Err(Error::InvalidEncoding);
+                }
                 if digits < 3 {
                     State::Unicode {
                         digits: digits + 1,

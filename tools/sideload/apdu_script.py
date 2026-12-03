@@ -10,6 +10,7 @@ it.
 """
 
 import re
+from typing import BinaryIO
 
 # The app this tool installs. The installer deletes the app of this name from the device.
 APP_NAME = "Gno.land"
@@ -30,6 +31,12 @@ APDU_HEADER_LEN = 5
 # The secure channel pads a command's data to the next multiple of 16 bytes, with at least one byte of
 # padding, and appends a 14-byte MAC. The result has to fit the APDU's one length byte.
 MAX_DATA_LEN = 239
+# The longest line of a script: a header and that much data, two characters per byte.
+MAX_LINE_LEN = 2 * (APDU_HEADER_LEN + MAX_DATA_LEN)
+# No script comes near this size: the built ones are about 200 KiB.
+MAX_SCRIPT_SIZE = 4 * 1024 * 1024
+# The installer reads no manifest larger than this, so the bundler writes none.
+MAX_MANIFEST_SIZE = 1024 * 1024
 LENGTH_OFFSET = 4
 # CLA, INS, P1 and P2 of every loader command.
 LOADER_HEADER = bytes([0xE0, 0x00, 0x00, 0x00])
@@ -65,6 +72,14 @@ def check_target(device: str, target_id: str) -> int:
     return numeric_id
 
 
+def read_at_most(stream: BinaryIO, limit: int) -> bytes:
+    """Read a whole stream, refusing one longer than `limit` bytes without reading the rest."""
+    content = stream.read(limit + 1)
+    if len(content) > limit:
+        raise OSError(f"it is larger than {limit} bytes")
+    return content
+
+
 class ScriptError(ValueError):
     """The content is not a complete install script."""
 
@@ -72,6 +87,9 @@ class ScriptError(ValueError):
 def parse_install_script(content: bytes, app_name: str) -> list[bytes]:
     """Return the APDUs of the install script of `app_name`, refusing a malformed or incomplete one or another app's."""
     lines = content.split(b"\n")
+    for number, line in enumerate(lines, start=1):
+        if len(line) > MAX_LINE_LEN:
+            raise ScriptError(f"command {number} is too long for the secure channel")
     if lines.pop() != b"" or not all(HEX_LINE.fullmatch(line) for line in lines):
         raise ScriptError("its lines are not all lowercase hexadecimal bytes ended by a line feed")
     apdus = [bytes.fromhex(line.decode()) for line in lines]
@@ -83,8 +101,6 @@ def parse_install_script(content: bytes, app_name: str) -> list[bytes]:
             raise ScriptError(
                 f"command {number} declares {apdu[LENGTH_OFFSET]} data bytes and holds {len(apdu) - APDU_HEADER_LEN}"
             )
-        if len(apdu) - APDU_HEADER_LEN > MAX_DATA_LEN:
-            raise ScriptError(f"command {number} is too long for the secure channel")
         if apdu[:LENGTH_OFFSET] != LOADER_HEADER:
             raise ScriptError(f"command {number} does not have the loader's header")
         if OPERANDS_LEN.get(apdu[APDU_HEADER_LEN], len(apdu) - APDU_HEADER_LEN - 1) != len(apdu) - APDU_HEADER_LEN - 1:

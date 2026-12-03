@@ -595,18 +595,19 @@ impl<H: Hashes> Parser<H> {
             }
             Leaf::PkgHeight => {
                 let h = encoding::parse_i64_nonneg(&v)?;
-                if h == 0 {
+                // Zero is no height: gno then approves whatever submission
+                // has the hash.
+                let submitted = if h == 0 {
                     self.push(
                         "Warning",
                         String::from("Approval is not pinned to a submission"),
                         rank::WARNING,
                     )?;
-                }
-                self.push(
-                    "Submitted at",
-                    alloc::format!("block {}", h),
-                    rank::PKG_HEIGHT,
-                )?;
+                    String::from("Any block (not pinned)")
+                } else {
+                    alloc::format!("block {}", h)
+                };
+                self.push("Submitted at", submitted, rank::PKG_HEIGHT)?;
             }
             Leaf::PkgName => {
                 rules::check_package_name(&v)?;

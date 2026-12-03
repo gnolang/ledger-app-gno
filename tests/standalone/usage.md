@@ -80,6 +80,7 @@ defines them:
 ```
     --device <device>   the device to run on: nanox, nanosp, stax, flex or apex_p. Mandatory.
                         On Speculos, all, all_nano and all_eink run several in turn
-    --backend <backend> speculos (the default), ledgercomm or ledgerwallet
+    --backend <backend> speculos (the default) or ledgerwallet, which requirements.txt installs;
+                        ledgercomm needs `pip install "ragger[ledgercomm]"` as well
     --golden_run        on Speculos, save each compared screen as the reference instead of comparing
 ```

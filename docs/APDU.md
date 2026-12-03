@@ -111,7 +111,9 @@ A session is closed by its last chunk, by any command the app refuses with a
 status other than `0x6901`, and by any other app instruction. A chunk
 answered `0x6901`, by the SDK or by the app during "Show address", was not
 processed: the host resends it. What the SDK answers on its own leaves the
-session open, except the BOLOS quit command, which exits the app. It belongs to the device, not to a connection: the
+session open, except the BOLOS quit command, which exits the app, and a
+certificate command on which the SDK panics (see below): after either, the
+host reopens the app and starts again at step 1. It belongs to the device, not to a connection: the
 SDK does not tell the app which transport a command came on, so two hosts
 connected at once, over USB and Bluetooth, share one session and must not
 both sign. The signature goes to the transport of the last chunk, after the
@@ -231,9 +233,9 @@ decodes fails `Tx.ValidateBasic`.
 A transaction that holds an `m_addpkg` or `m_run` message, or an
 `m_create_session` message that allows `vm/run` or `*`, is refused with
 `PACKAGE_TX_DISABLED` unless the Packages setting is on. The setting is read
-when the last chunk arrives: every earlier chunk is acknowledged whatever it
-is, and a setting turned off meanwhile refuses the signature and closes the
-session. Other messages that
+when the last chunk arrives: a valid earlier chunk is acknowledged whatever
+the setting is, and a setting turned off meanwhile refuses the signature and
+closes the session. Other messages that
 make the chain run code, `m_call` and `m_enable_pkg`, do not need the setting.
 With the setting on, a transaction that holds an `m_addpkg` or `m_run` message
 is reviewed through the blind-signing flow, which warns before the review; the

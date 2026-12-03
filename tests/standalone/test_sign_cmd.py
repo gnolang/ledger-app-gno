@@ -161,6 +161,24 @@ def test_sign_setting_is_read_when_the_payload_ends(device, backend, navigator, 
     assert_session_closed(backend, b"")
 
 
+def test_sign_setting_turned_on_before_the_payload_ends(device, backend, navigator, scenario_navigator):
+    """Nor does the setting have to be on when the payload starts: turned on
+    after every byte was sent, the last chunk leads to the review and to
+    gno's signature."""
+    name = "create_session_run"
+    client = GnoCommandSender(backend)
+    client.sign_tx_start(PATH)
+    for chunk in split_message(sign_bytes(VECTORS, name), MAX_APDU_LEN):
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=chunk)
+    toggle_package_transactions(device, backend, navigator)
+    try:
+        with backend.exchange_async(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=b""):
+            scenario_navigator.review_approve(do_comparison=False)
+        assert_signed(name, unpack_sign_tx_response(backend.last_async_response.data))
+    finally:
+        toggle_package_transactions(device, backend, navigator)
+
+
 def test_sign_package_rejected_at_warning(backend, packages_enabled, scenario_navigator):
     client = GnoCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:

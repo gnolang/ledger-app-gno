@@ -98,7 +98,7 @@ a nightly toolchain installed under the name `nightly`, or named in `FUZZ_TOOLCH
 `FUZZ_TOOLCHAIN=nightly-2026-09-15`):
 
 ```shell
-./fuzz/run.sh fuzz_parser 300        # target, seconds; also fuzz_der, fuzz_source
+./fuzz/run.sh fuzz_parser 300        # target, then seconds (60 if left out); also fuzz_der, fuzz_source
 ```
 
 The script builds from a copy outside the repository, because `.cargo/config.toml` configures the

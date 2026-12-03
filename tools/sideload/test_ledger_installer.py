@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -355,6 +356,24 @@ class InstallTest(unittest.TestCase):
         self.assertIn("it is a symbolic link", stderr)
         self.secure_channel.assert_not_called()
 
+        # Without O_NOFOLLOW, a name that leads to another file than the one opened is refused too.
+        real_lstat = os.lstat
+        other = self.script_path.with_name("other.apdu")
+        other.write_text(install_script())
+
+        def lstat(path: Any, **kwargs: Any) -> os.stat_result:
+            return real_lstat(other if path == self.script_path else path, **kwargs)
+
+        self.script_path.unlink()
+        flex_script.rename(self.script_path)
+        with mock.patch.object(ledger_installer.os, "O_NOFOLLOW", 0), mock.patch.object(ledger_installer.os, "lstat", lstat):
+            status, stderr = self.run_main(manifest)
+        self.assertEqual(status, 1)
+        self.assertIn("or was replaced while it was opened", stderr)
+        self.secure_channel.assert_not_called()
+        self.assertEqual(self.run_main(manifest), (0, ""))
+        self.secure_channel.reset_mock()
+
         self.script_path.unlink()
         self.script_path.mkdir()
         status, stderr = self.run_main(manifest)
@@ -372,6 +391,64 @@ class InstallTest(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn(f"Unsupported bundle format in {manifest_path}: schema {schema!r}", stderr)
         self.assertEqual(self.run_main(self.manifest(), "--list"), (0, ""))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs os.mkfifo")
+    def test_script_that_is_a_fifo_is_refused_without_waiting(self) -> None:
+        manifest = self.manifest()
+        self.script_path.unlink()
+        os.mkfifo(self.script_path)
+        result: list[tuple[int, str]] = []
+        thread = threading.Thread(target=lambda: result.append(self.run_main(manifest)), daemon=True)
+        thread.start()
+        thread.join(timeout=5)
+        if thread.is_alive():
+            # Let the blocked open return, so the thread does not outlive the test.
+            os.close(os.open(self.script_path, os.O_WRONLY))
+            thread.join(timeout=5)
+            self.fail("the installer waited on the FIFO")
+        status, stderr = result[0]
+        self.assertEqual(status, 1)
+        self.assertIn(f"Cannot read the app file {self.script_path} (it is not a regular file)", stderr)
+        self.assertEqual(self.dongle.sent, [ledger_installer.GET_DEVICE_INFO_APDU])
+        self.secure_channel.assert_not_called()
+
+    def test_script_and_manifest_over_their_size_bounds_are_refused(self) -> None:
+        manifest = self.manifest()
+        script_size = len(install_script())
+        with mock.patch.object(ledger_installer, "MAX_SCRIPT_SIZE", script_size - 1):
+            status, stderr = self.run_main(manifest)
+        self.assertEqual(status, 1)
+        self.assertIn(f"Cannot read the app file {self.script_path} (it is larger than {script_size - 1} bytes)", stderr)
+        self.secure_channel.assert_not_called()
+
+        manifest_size = len(json.dumps(manifest))
+        connect = mock.Mock()
+        with (
+            mock.patch.object(ledger_installer, "MAX_MANIFEST_SIZE", manifest_size - 1),
+            mock.patch.object(ledger_installer, "connect", connect),
+        ):
+            status, stderr = self.run_main(manifest)
+        self.assertEqual(status, 1)
+        self.assertIn(f"Cannot read the bundle manifest {self.script_path.parent / 'manifest.json'}", stderr)
+        self.assertIn(f"it is larger than {manifest_size - 1} bytes", stderr)
+        connect.assert_not_called()
+
+        with (
+            mock.patch.object(ledger_installer, "MAX_SCRIPT_SIZE", script_size),
+            mock.patch.object(ledger_installer, "MAX_MANIFEST_SIZE", manifest_size),
+        ):
+            self.assertEqual(self.run_main(manifest), (0, ""))
+
+    def test_deeply_nested_manifest_is_reported_as_an_error(self) -> None:
+        connect = mock.Mock()
+        with mock.patch.object(ledger_installer, "connect", connect):
+            nested = "[" * 400_000 + "]" * 400_000
+            with self.assertRaises(RecursionError):
+                json.loads(nested)
+            status, stderr = self.run_main(nested)
+        self.assertEqual(status, 1)
+        self.assertIn(f"Cannot read the bundle manifest {self.script_path.parent / 'manifest.json'}", stderr)
+        connect.assert_not_called()
 
     def test_complete_bundle_installs_through_the_entry_point(self) -> None:
         status, stderr = self.run_main(self.manifest())

@@ -24,7 +24,7 @@ Run each line from the repository's root. The first and third need Ledger's `led
 cargo ledger build nanosplus                              # nanox | nanosplus | stax | flex | apex_p
 (cd host-tests && cargo +stable test)                     # parser, on the host (stable: see README)
 pytest tests/standalone/ --tb=short -v --device nanosp    # nanosp | nanox | stax | flex | apex_p
-./fuzz/run.sh fuzz_parser 300                             # fuzzing, built outside the device cargo config
+./fuzz/run.sh fuzz_parser 300                             # fuzzing for 300 s (60 by default), built outside the device cargo config
 (cd tools/fingerprint && go test ./...)                   # the host fingerprint command
 ```
 

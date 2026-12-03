@@ -18,7 +18,17 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from apdu_script import APDU_HEADER_LEN, APP_HASH, APP_NAME, ScriptError, check_target, parse_install_script
+from apdu_script import (
+    APDU_HEADER_LEN,
+    APP_HASH,
+    APP_NAME,
+    MAX_MANIFEST_SIZE,
+    MAX_SCRIPT_SIZE,
+    ScriptError,
+    check_target,
+    parse_install_script,
+    read_at_most,
+)
 from ledgerblue.comm import get_possible_error_cause, getDongle
 from ledgerblue.commException import CommException
 from ledgerblue.deployed import getDeployedSecretV2
@@ -117,8 +127,9 @@ def load_bundle(bundle_dir: Path) -> Bundle:
     if not manifest_path.is_file():
         raise InstallerError(f"No app bundle found ({manifest_path} is missing).")
     try:
-        manifest = json.loads(manifest_path.read_bytes())
-    except (OSError, ValueError) as e:
+        manifest = json.loads(read_regular_file(manifest_path, MAX_MANIFEST_SIZE))
+    # Deeply nested JSON exhausts the decoder's recursion.
+    except (OSError, ValueError, RecursionError) as e:
         raise InstallerError(f"Cannot read the bundle manifest {manifest_path} ({e}).") from e
     require(isinstance(manifest, dict), "it is not an object")
     schema = manifest.get("schema")
@@ -162,23 +173,26 @@ def load_bundle(bundle_dir: Path) -> Bundle:
     return Bundle(app_name=manifest["app_name"], app_version=manifest["app_version"], source=bundle_source, apps=apps)
 
 
-def read_regular_file(path: Path) -> bytes:
-    """Read `path` if it is a regular file itself, not a symlink to one."""
+def read_regular_file(path: Path, limit: int) -> bytes:
+    """Read `path` if it is a regular file itself, not a symlink to one, of at most `limit` bytes."""
     no_follow = getattr(os, "O_NOFOLLOW", 0)
-    # Windows has no O_NOFOLLOW.
-    if not no_follow and os.path.islink(path):
-        raise OSError("it is a symbolic link")
-    fd = os.open(path, os.O_RDONLY | no_follow | getattr(os, "O_BINARY", 0))
+    # Without O_NONBLOCK, opening a FIFO waits for a writer and never reaches the check below.
+    fd = os.open(path, os.O_RDONLY | no_follow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     with os.fdopen(fd, "rb") as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        opened = os.fstat(f.fileno())
+        if not stat.S_ISREG(opened.st_mode):
             raise OSError("it is not a regular file")
-        return f.read()
+        # Windows has no O_NOFOLLOW: there, a link is told by the name not being the file that was opened.
+        named = os.lstat(path)
+        if stat.S_ISLNK(named.st_mode) or not os.path.samestat(named, opened):
+            raise OSError("it is a symbolic link, or was replaced while it was opened")
+        return read_at_most(f, limit)
 
 
 def read_verified_apdus(app: AppEntry, app_name: str) -> list[bytes]:
     """Read the install script, refusing it unless it matches the manifest checksum and fully installs `app_name`."""
     try:
-        content = read_regular_file(app.apdu_path)
+        content = read_regular_file(app.apdu_path, MAX_SCRIPT_SIZE)
     except OSError as e:
         raise InstallerError(f"Cannot read the app file {app.apdu_path} ({e}). Download the installer again.") from e
     if hashlib.sha256(content).hexdigest() != app.apdu_sha256:

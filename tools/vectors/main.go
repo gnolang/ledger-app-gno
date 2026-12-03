@@ -146,14 +146,14 @@ func main() {
 			{Name: "README.md", Body: "Tips go to " + retired.String() + ". Don't \"import\" this.\n"},
 			{Name: "gnomod.toml", Body: "module = \"gno.land/r/demo/tipjar\"\ngno = \"0.9\"\n"},
 			{Name: "render.gno", Body: "package tipjar\n\nimport \"strings\"\n\nfunc Render(_ string) string { return strings.Repeat(\"*\", 3) }\n"},
-			{Name: "tipjar.gno", Body: "package tipjar\n\nimport (\n\t\"chain/banker\"\n\t\"chain/runtime\"\n\n\tufmt \"gno.land/p/nt/ufmt\"\n)\n\n" +
+			{Name: "tipjar.gno", Body: "package tipjar\n\nimport (\n\t\"chain/banker\"\n\t\"chain/runtime\"\n\n\tufmt \"gno.land/p/nt/ufmt/v0\"\n)\n\n" +
 				"// Formerly paid to " + retired.String() + ".\n" +
 				"const treasurer = address(\"" + treasurer.String() + "\")\n\n" +
 				"var admin = address(`" + signer.String() + "`)\n\n" +
 				"/* quote: ' */ var quote = '\"'\n\n" +
-				"func Withdraw(cur realm) string {\n\tif runtime.PreviousRealm().Address() != admin {\n\t\tpanic(\"admin only\")\n\t}\n" +
-				"\tb := banker.NewBanker(banker.BankerTypeRealmSend)\n\tb.SendCoins(runtime.CurrentRealm().Address(), treasurer, b.GetCoins(runtime.CurrentRealm().Address()))\n" +
-				"\treturn ufmt.Sprintf(\"%c\", quote)\n}\n"},
+				"func Withdraw(cur realm) string {\n\tif cur.Previous().Address() != admin {\n\t\tpanic(\"admin only\")\n\t}\n" +
+				"\tb := banker.NewBanker(banker.BankerTypeRealmSend, cur)\n\tb.SendCoins(cur.Address(), treasurer, b.GetCoins(cur.Address()))\n" +
+				"\treturn ufmt.Sprintf(\"%c on %s\", quote, runtime.ChainID())\n}\n"},
 			{Name: "tipjar_test.gno", Body: "package tipjar\n\nimport \"testing\"\n\nvar alice = address(\"" + retired.String() + "\")\n\nfunc TestRender(t *testing.T) {}\n"},
 		},
 		Type: gno.MPUserProd,

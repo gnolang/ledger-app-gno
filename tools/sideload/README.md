@@ -26,12 +26,17 @@ Ledger Live.
 4. Run the installer, replacing `FILE` with the downloaded file's name, and follow its instructions. It
    asks you to confirm before it opens the device, unless it is run with `--yes`. Installing replaces the
    app: the installer first deletes the "Gno.land" app already on the device, then loads the new one. If
-   the device refuses part of the installation after the deletion, the old app is gone and no new one is
-   installed: run an installer you know works. If the device is unplugged during the installation,
-   reconnect it and look at its dashboard. If Gno.land is not there, run the installer again. If it is
-   there, the installation finished before the cable came out; running the installer again is harmless,
-   it deletes the app and installs the same build. The app holds no keys, so your accounts are not
-   affected.
+   the device is unplugged, or the installer stops with an error, reconnect the device and look at its
+   dashboard:
+   - Gno.land is not there: the old app was deleted and the new one is not installed. Run the installer
+     again, or one you know works.
+   - Gno.land is there and it is the old version: nothing was done. Run the installer again.
+   - Gno.land is there and it is the new version: the installation finished.
+
+   The app's information screen shows its version. Two builds of one version cannot be told apart there;
+   if in doubt, run the installer again and compare the identifier as in step 5. Installing deletes the
+   app's settings with the app, so the Packages switch is off again afterwards. The app holds no keys, so
+   your accounts are not affected.
    - **Windows**: double-click it. If SmartScreen warns you, click *More info* → *Run anyway*.
    - **macOS**: in Terminal, run `chmod +x ~/Downloads/FILE; xattr -d com.apple.quarantine ~/Downloads/FILE; ~/Downloads/FILE`.
      The second command reports an error if the file was not quarantined, which is harmless.
@@ -54,7 +59,7 @@ needs an installer that has a build for the connected device, like installing. I
 
 | Release name | Built from | Replaced |
 | :--- | :--- | :--- |
-| `1.2.3` (version number) | An official release tag | Only if a maintainer re-runs jobs of that release's workflow run. Re-running *Build installer* freezes new executables from the app binaries of that run. Re-running only *Publish installers* uploads the executables the run already built again, with their checksums and attestations |
+| `1.2.3` (version number) | An official release tag equal to the `version` in `Cargo.toml` at that commit | Only if a maintainer re-runs jobs of that release's workflow run. Re-running *Build installer* freezes new executables from the app binaries of that run. Re-running only *Publish installers* uploads the executables the run already built again, with their checksums and attestations |
 | `Development build: branch main` (tag `build-main`) | A branch, on a maintainer's request | On every new build of that branch |
 
 Development builds are marked as *pre-release*, and the installer shows a warning before installing them.
@@ -90,18 +95,21 @@ executables, then publishes them with a `SHA256SUMS` file and build provenance a
 
 | Trigger | Published to |
 | :--- | :--- |
-| Release tag (called by [`release.yml`](../../.github/workflows/release.yml) with the release binaries) | That GitHub release |
+| Release tag equal to the `version` in `Cargo.toml` at the tagged commit (called by [`release.yml`](../../.github/workflows/release.yml) with the release binaries) | That GitHub release |
 | Manual run (*Actions* → *Build the sideload installer* → *Run workflow*, pick any branch) | Pre-release `build-<branch>` |
 
-Pushing a release tag (`1.2.3`) starts `release.yml`, and so the installer build. Nothing is built on
-branch pushes or pull requests.
+Pushing a release tag (`1.2.3`) starts `release.yml`. It publishes the release and builds the installers
+only if the tag equals the `version` in `Cargo.toml` at the tagged commit. Otherwise its version job
+fails, nothing is published and the installer job is skipped, on every re-run: set the version, then tag
+the commit that has it. Nothing is built on branch pushes or pull requests.
 
 Each byte of a branch name outside `A-Za-z0-9._-` becomes `-` in the tag name, so a non-ASCII character
 gives one `-` per UTF-8 byte (`café` gives `build-caf--`). Two branches that differ only by such bytes share the same tag. A pre-release records, in its description, the branch it was built
 from. The workflow replaces a pre-release, and
 [`sideload_cleanup.yml`](../../.github/workflows/sideload_cleanup.yml) deletes it with its tag when a branch
-is deleted, only if it is a pre-release that GitHub Actions published, that records that same branch, and
-whose tag still points at the commit it records. Anything else under the tag (a release someone made by
+is deleted, only if it is a pre-release that GitHub Actions published, whose notes begin with the line
+recording that same branch and commit, and whose tag points at that commit. The release is then deleted by
+its ID, and the tag by a push that Git refuses if the tag has moved in the meantime. Anything else under the tag (a release someone made by
 hand, one promoted to a regular release, another branch's build, a tag moved since, a Git tag with no
 release) stops the job with an error and is left as it is.
 
@@ -114,22 +122,41 @@ these runs by hand, one at a time.
 ### Running it locally
 
 Build the app first for each device to include, among `nanosplus`, `stax`, `flex` and `apex_p`
-(`cargo ledger build nanosplus`, see the main README; a Nano X build is skipped, whatever its version).
-The scripts need Python 3.10 or later; CI runs them with 3.12. The bundler needs Linux or macOS, since it
-creates files relative to an open directory, and says so and stops elsewhere; CI runs it on Linux. The bundler looks under `target` for each
-`<device>/release/<file>` where the file has no extension and is an ELF with the sections
-`ledger.target`, `ledger.target_id`, `ledger.app_name`, `ledger.app_version`, `ledger.api_level` and
-`ledger.sdk_version`. A file with an extension, that is not an ELF or that lacks one of these sections is
-skipped without a message, `app-gno.elf` for instance. An ELF whose section is not valid UTF-8 is refused,
-with its path. A Nano X ELF is set aside first. Each other ELF found needs its `.apdu` and `.sha256`
-beside it, must name the app `Gno.land`, which is the app the installer deletes from the device, and must
-report the same version as the others. A build whose target name and target ID are not those of one of the four devices is refused, as
-are two builds for one target. `--source-ref` and `--commit` only record where the build comes from.
+(`cargo ledger build nanosplus`, see the main README). The scripts need Python 3.10 or later; CI runs
+them with 3.12. The bundler runs on Linux and macOS only, and says so and stops elsewhere. The installer
+also runs on Windows: build the bundle on Linux or macOS, copy the whole bundle directory to the Windows
+machine, and run or freeze the installer there.
+
+The bundler looks under `target` for each `<device>/release/<file>` where the file has no extension and
+is an ELF with the sections `ledger.target`, `ledger.target_id`, `ledger.app_name`,
+`ledger.app_version`, `ledger.api_level` and `ledger.sdk_version`. A file with an extension, that is not
+an ELF or that lacks one of these sections is skipped without a message, `app-gno.elf` for instance. A
+section that is over 256 bytes or not valid UTF-8 is refused, with the ELF's path. Of a Nano X ELF only
+`ledger.target` is read, and the build is skipped. Each other ELF found needs its `.apdu` and `.sha256`
+beside it, must name the app `Gno.land`, which is the app the installer deletes from the device, and
+must report the same version as the others.
+
+The manifest names each device as its ELF does, with its target ID, and its script is `<name>.apdu`:
+
+| Device | Name in the manifest | Target ID | Script |
+| :--- | :--- | :--- | :--- |
+| Nano S Plus | `nanos2` | `0x33100004` | `nanos2.apdu` |
+| Stax | `stax` | `0x33200004` | `stax.apdu` |
+| Flex | `flex` | `0x33300004` | `flex.apdu` |
+| Apex P | `apex_p` | `0x33400004` | `apex_p.apdu` |
+
+`nanosplus` is cargo's name for the Nano S Plus target, and `nanosp` is Ragger's. A build with another
+name and target ID pair is refused, as are two builds for one target. A manifest over 1 MiB, the most
+the installer reads, is refused too.
+
+`--source-ref` and `--commit` only record where the build comes from.
 `--official` records that the bundle is a release and also requires all four devices. A partial bundle
 installs and uninstalls only on the devices it holds.
 
 To pass, an `.apdu` script must have all of the following:
 
+- it is at most 4 MiB, which the bundler and the installer check while reading it, without reading
+  further (the built scripts are about 200 KiB);
 - every line is one APDU in lowercase hexadecimal, ended by a line feed, with no blank line and no other
   whitespace; it has the header `e0 00 00 00` and a length byte equal to the length of its data, which
   is at most 239 bytes, the most the secure channel can wrap into one APDU;
@@ -160,19 +187,26 @@ the ELF beside them. What happens to a script that is not the one built:
   prints.
 
 The bundler makes these checks when it builds the bundle. The installer first reads the manifest. It
-refuses one that cannot be read or lacks a field, one whose `schema` is not the integer 1, one for another app, one whose device entries are not
-each one of the four name and target ID pairs, one that holds a device twice, one with an app identifier
-that is not 64 lowercase hexadecimal characters, and one where a device's script is not named
-`<device>.apdu`, so that an entry cannot point to another device's script. It then asks the device for
-its identity, in one exchange, and reads the script for that device: it must be a regular file of that
-name in the bundle, not a symbolic link, and its bytes must have the manifest's checksum and pass the
-same checks. If one fails, the installer stops before it opens the secure channel or sends any loader
-command. The file name and the checksum establish that the installer read the file of that name whose
-bytes the manifest covers. They do not establish that it is the script built for that device, which
-rests on the trust in the build stated above.
+refuses one that is not a regular file, is over 1 MiB, cannot be decoded or lacks a field, one whose
+`schema` is not the integer 1, one for another app, one whose device entries are not each one of the
+four name and target ID pairs, one that holds a device twice, one with an app identifier that is not 64
+lowercase hexadecimal characters, and one where a device's script is not named `<device>.apdu`, so that
+an entry cannot point to another device's script. It then asks the device for its identity, in one
+exchange, and reads the script for that device: it must be a regular file, not a symbolic link or a
+FIFO, and its bytes must have the manifest's checksum and pass the same checks. If one fails, the
+installer stops before it opens the secure channel or sends any loader command.
+
+On Linux and macOS the manifest and the script are opened without following a link. On Windows the
+installer opens the name, then refuses if the name is a link or no longer designates the file it opened,
+as far as Windows reports a file's identity.
+
+The file name and the checksum establish that the installer read the file of that name whose bytes the
+manifest covers. They do not establish that it is the script built for that device, which rests on the
+trust in the build stated above.
 
 The bundler also requires each `.sha256` to hold exactly 64 lowercase hexadecimal characters and a line
-feed, since that is the identifier the user compares with the device.
+feed, since that is the identifier the user compares with the device. It reads no more of that file
+than it takes to tell.
 
 The bundler never replaces or deletes anything, in any case. The output directory must be absent or an
 empty directory, and not a symbolic link; otherwise the bundler refuses to run. To rebuild, remove the
@@ -184,18 +218,19 @@ even if its path is changed meanwhile; in that case the bundler exits with an er
 bundle was written but its directory is no longer at that path.
 
 The manifest is written last. If a name is taken meanwhile, or writing fails, the bundler stops with an
-error that names the file it could not create, which it left as it is, and the directory. Nothing is
+error that names the file and the directory. A name that was taken is left as it is. A file whose
+writing failed after the bundler created it, on a full disk for instance, is new and partial. Nothing is
 removed. The bundler does not say what the directory then holds, since another program may have written
 there: look at it, and build into a new, empty directory.
 
-Then, on a machine that can reach the device over USB:
+Then build the bundle, and run the installer on a machine that can reach the device over USB:
 
 ```bash
 pip install -r tools/sideload/requirements.txt
 python3 tools/sideload/make_bundle.py target build/sideload/bundle   # add --source-ref, --commit or --official as above
 python3 tools/sideload/ledger_installer.py --bundle build/sideload/bundle      # add --verbose to log APDUs
 
-# Optional: freeze into a single executable in build/sideload/dist/ (use ';' instead of ':' on Windows)
+# Optional: freeze the installer into one executable in build/sideload/dist/ (use ';' instead of ':' on Windows)
 pyinstaller --onefile --name installer --add-data "$PWD/build/sideload/bundle:bundle" \
   --distpath build/sideload/dist --workpath build/sideload/work --specpath build/sideload \
   tools/sideload/ledger_installer.py

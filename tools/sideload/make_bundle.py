@@ -21,10 +21,23 @@ try:
 except ModuleNotFoundError as e:
     raise SystemExit("Missing dependency 'pyelftools'. Install it with: python3 -m pip install pyelftools") from e
 
-from apdu_script import APP_HASH, APP_NAME, SIDELOAD_TARGETS, ScriptError, check_target, parse_install_script
+from apdu_script import (
+    APP_HASH,
+    APP_NAME,
+    MAX_MANIFEST_SIZE,
+    MAX_SCRIPT_SIZE,
+    SIDELOAD_TARGETS,
+    ScriptError,
+    check_target,
+    parse_install_script,
+    read_at_most,
+)
 
 MANIFEST_NAME = "manifest.json"
 MANIFEST_SCHEMA = 1
+APP_HASH_FILE_SIZE = 65
+# The `ledger.*` sections read hold a name, a version or an identifier.
+MAX_SECTION_SIZE = 256
 # Whether files can be created relative to an open directory, which only POSIX systems offer.
 DIR_FD_SUPPORTED = hasattr(os, "O_DIRECTORY") and os.open in os.supports_dir_fd and os.listdir in os.supports_fd
 METADATA_SECTIONS = ("target", "target_id", "app_name", "app_version", "api_level", "sdk_version")
@@ -33,7 +46,10 @@ SIDELOAD_UNSUPPORTED_TARGETS = {"nanox"}
 
 
 def read_elf_metadata(elf_path: Path) -> dict[str, str] | None:
-    """Return the `ledger.*` metadata sections of a Ledger app ELF, or None if the file is not one."""
+    """Return the `ledger.*` metadata sections of a Ledger app ELF, or None if the file is not one.
+
+    Of an ELF for a device that cannot be sideloaded, only the target is read and returned.
+    """
     with elf_path.open("rb") as f:
         try:
             elf = ELFFile(f)
@@ -44,10 +60,14 @@ def read_elf_metadata(elf_path: Path) -> dict[str, str] | None:
             section = elf.get_section_by_name(f"ledger.{name}")
             if section is None:
                 return None
+            if section.data_size > MAX_SECTION_SIZE:
+                raise SystemExit(f"{elf_path}: section ledger.{name} is larger than {MAX_SECTION_SIZE} bytes")
             try:
                 metadata[name] = section.data().decode("utf-8").strip()
             except UnicodeDecodeError:
                 raise SystemExit(f"{elf_path}: section ledger.{name} is not valid UTF-8") from None
+            if metadata.get("target") in SIDELOAD_UNSUPPORTED_TARGETS:
+                break
         return metadata
 
 
@@ -142,12 +162,15 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
         apdu_name = f"{device}.apdu"
         if apdu_name in files:
             raise SystemExit(f"Two builds of {device} under {target_dir}: keep one")
-        files[apdu_name] = apdu_src.read_bytes()
         try:
+            with apdu_src.open("rb") as f:
+                files[apdu_name] = read_at_most(f, MAX_SCRIPT_SIZE)
             parse_install_script(files[apdu_name], app_name)
-        except ScriptError as e:
+        except (OSError, ScriptError) as e:
             raise SystemExit(f"{apdu_src} is not a complete install script: {e}") from None
-        app_hash = hash_src.read_bytes().decode("ascii", "replace")
+        with hash_src.open("rb") as f:
+            # One byte more than the hash and its line feed, to tell a longer file.
+            app_hash = f.read(APP_HASH_FILE_SIZE + 1).decode("ascii", "replace")
         if not (app_hash.endswith("\n") and APP_HASH.fullmatch(app_hash[:-1])):
             raise SystemExit(f"{hash_src} does not hold a SHA-256 in lowercase hexadecimal and a line feed")
         entries.append(
@@ -175,6 +198,8 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
         "apps": entries,
     }
     files[MANIFEST_NAME] = (json.dumps(manifest, indent=2) + "\n").encode()
+    if len(files[MANIFEST_NAME]) > MAX_MANIFEST_SIZE:
+        raise SystemExit(f"The manifest would be larger than the {MAX_MANIFEST_SIZE} bytes the installer reads")
     write_bundle(out_dir, files)
     return manifest
 

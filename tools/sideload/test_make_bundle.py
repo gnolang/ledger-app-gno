@@ -358,24 +358,79 @@ class MakeBundleTest(unittest.TestCase):
         self.assert_refused(LOCAL, "this tool packages the app named 'Gno.land'")
         self.assertFalse(self.out_dir.exists())
 
-    def test_elf_section_that_is_not_text_is_refused(self) -> None:
+    def bundle_reading_sections(self, source: dict) -> dict:
+        """Build with the real metadata reader over ELF stand-ins whose sections are the values of their JSON."""
+
         class Section:
+            def __init__(self, content: bytes) -> None:
+                self.content = content
+                self.data_size = len(content)
+
             def data(self) -> bytes:
-                return b"\xff"
+                return self.content
 
         class FakeELFFile:
-            def __init__(self, stream: object) -> None:
-                pass
+            def __init__(self, stream: Any) -> None:
+                self.sections = json.load(stream)
 
             def get_section_by_name(self, name: str) -> Section:
-                return Section()
+                value = self.sections[name.removeprefix("ledger.")]
+                return Section(b"\xff" if value == "not text" else value.encode() + b"\n")
 
-        elf_path = add_build(self.target_dir, "stax", "stax", "0x33200004") / ELF_NAME
         with (
             mock.patch.object(make_bundle, "read_elf_metadata", read_elf_metadata),
             mock.patch.object(make_bundle, "ELFFile", FakeELFFile),
         ):
-            self.assert_refused(LOCAL, f"{elf_path}: section ledger.target is not valid UTF-8")
+            return self.bundle(source)
+
+    def set_section(self, release: Path, name: str, value: str) -> None:
+        metadata = json.loads((release / ELF_NAME).read_text())
+        (release / ELF_NAME).write_text(json.dumps({**metadata, name: value}))
+
+    def test_elf_section_that_is_not_text_or_too_large_is_refused(self) -> None:
+        stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
+        self.assertEqual(self.bundle_reading_sections(LOCAL)["apps"][0]["sdk_version"], "1.0.0")
+
+        for name in ("target", "sdk_version"):
+            with self.subTest(name=name), self.assertRaises(SystemExit) as raised:
+                self.setUp()
+                stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
+                self.set_section(stax, name, "not text")
+                self.bundle_reading_sections(LOCAL)
+            self.assertEqual(str(raised.exception), f"{stax / ELF_NAME}: section ledger.{name} is not valid UTF-8")
+
+        self.setUp()
+        stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
+        self.set_section(stax, "sdk_version", "1" * 255)
+        self.assertEqual(self.bundle_reading_sections(LOCAL)["apps"][0]["sdk_version"], "1" * 255)
+        self.setUp()
+        stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
+        self.set_section(stax, "sdk_version", "1" * 256)
+        with self.assertRaises(SystemExit) as raised:
+            self.bundle_reading_sections(LOCAL)
+        self.assertIn("section ledger.sdk_version is larger than 256 bytes", str(raised.exception))
+        self.assertFalse(self.out_dir.exists())
+
+    def test_nano_x_build_with_a_bad_section_does_not_block_the_bundle(self) -> None:
+        add_build(self.target_dir, "stax", "stax", "0x33200004")
+        nanox = add_build(self.target_dir, "nanox", "nanox", "0x33000004")
+        self.set_section(nanox, "sdk_version", "not text")
+        self.set_section(nanox, "app_version", "9" * 300)
+        self.assertEqual([app["device"] for app in self.bundle_reading_sections(LOCAL)["apps"]], ["stax"])
+
+    def test_manifest_is_no_larger_than_the_installer_reads(self) -> None:
+        add_build(self.target_dir, "stax", "stax", "0x33200004")
+        size = len(json.dumps(self.bundle(LOCAL), indent=2)) + 1
+        self.assertEqual(len((self.out_dir / "manifest.json").read_bytes()), size)
+
+        self.setUp()
+        add_build(self.target_dir, "stax", "stax", "0x33200004")
+        with mock.patch.object(make_bundle, "MAX_MANIFEST_SIZE", size - 1):
+            self.assert_refused(LOCAL, f"The manifest would be larger than the {size - 1} bytes the installer reads")
+        self.assertFalse(self.out_dir.exists())
+        with mock.patch.object(make_bundle, "MAX_MANIFEST_SIZE", size):
+            self.bundle(LOCAL)
+        self.assertTrue((self.out_dir / "manifest.json").is_file())
 
     def test_script_of_another_app_is_refused(self) -> None:
         add_build(self.target_dir, "stax", "stax", "0x33200004", script=install_script(app_name="Bitcoin"))
@@ -401,6 +456,39 @@ class MakeBundleTest(unittest.TestCase):
                 (stax / f"{ELF_NAME}.sha256").write_text(content)
                 self.assert_refused(LOCAL, "does not hold a SHA-256")
                 self.assertEqual(snapshot(self.out_dir), before)
+
+    def test_sidecar_and_script_are_read_up_to_a_bound(self) -> None:
+        stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
+        script_size = len(install_script())
+        real_open = Path.open
+        requested: dict[str, list[int]] = {}
+
+        class RecordingStream:
+            def __init__(self, path: Path) -> None:
+                self.stream = real_open(path, "rb")
+                self.sizes = requested.setdefault(path.suffix, [])
+
+            def __enter__(self) -> "RecordingStream":
+                return self
+
+            def __exit__(self, *error: object) -> None:
+                self.stream.close()
+
+            def read(self, size: int = -1) -> bytes:
+                self.sizes.append(size)
+                return self.stream.read(size)
+
+        def path_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+            if path.parent == stax and args == ("rb",):
+                return RecordingStream(path)
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", path_open), mock.patch.object(make_bundle, "MAX_SCRIPT_SIZE", script_size):
+            self.bundle(LOCAL)
+        self.assertEqual(requested, {".apdu": [script_size + 1], ".sha256": [66]})
+
+        with mock.patch.object(make_bundle, "MAX_SCRIPT_SIZE", script_size - 1):
+            self.assert_refused(LOCAL, f"is not a complete install script: it is larger than {script_size - 1} bytes")
 
     def test_stale_nano_x_build_does_not_block_the_bundle(self) -> None:
         add_build(self.target_dir, "stax", "stax", "0x33200004")
@@ -441,6 +529,8 @@ class MakeBundleTest(unittest.TestCase):
             "command 9 has operands of the wrong size": "\n".join([*lines[:8], apdu(0x09, 1, 0)]) + "\n",
             "command 4 does not have the loader's header": "\n".join([*lines[:3], "e1" + lines[3][2:], *lines[4:]]) + "\n",
             "command 1 does not have the loader's header": "\n".join(["e00100" + lines[0][6:], *lines[1:]]) + "\n",
+            "command 4 is too long for the secure channel": "\n".join([*lines[:3], "e0000000f0" + "06" * 240, *lines[4:]]) + "\n",
+            "command 3 is too long for the secure channel": "\n".join([*lines[:2], "z" * 489, *lines[2:]]) + "\n",
             "command 5 does not load bytes right after": "\n".join([*lines[:4], *lines[5:]]) + "\n",
             "command 6 does not load bytes right after": "\n".join([*lines[:5], apdu(0x06, 0, 4), *lines[6:]]) + "\n",
             "command 8 does not check the 6 bytes": "\n".join([*lines[:7], apdu(0x08, 0, 0, 0, 0, 0, 5, 0xAB, 0xCD), lines[8]])

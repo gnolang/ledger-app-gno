@@ -200,8 +200,8 @@ still be refused by the chain for those reasons.
   deployment parks a package for approval.
 - `m_enable_pkg` alone has `pkg_hash` and `pkg_height`; in an `m_reject_pkg` they are unknown
   keys. `pkg_hash` is exactly 64 lowercase hex characters and is shown in full: it is the
-  `PackageContentHash` the approver is vouching for. `pkg_height` is shown, with a warning when it
-  is `0` (unpinned).
+  `PackageContentHash` the approver is vouching for. `pkg_height` is shown as the block of the submission. `0` pins none: gno then approves
+  whatever submission has the hash, so the device warns and shows "Any block (not pinned)".
 
 ### Sessions
 
@@ -327,7 +327,8 @@ works like this:
    the creator as origin caller: at once on a chain that deploys on submission, and on a chain
    that parks submissions for approval, later, when an approver signs `m_enable_pkg` for it.
    Signing `m_enable_pkg` therefore runs the creator's `init()`, as the creator, and the
-   creator pays the storage deposit then, up to the cap recorded at submission. Neither `send`
+   creator pays the storage deposit then, up to the cap recorded at submission, or up to the
+   chain's default of that moment for a parked package that records none. Neither `send`
    nor `max_send` bounds what the code does in realms as this account. What the amounts mean:
    - `send` of an `m_addpkg` moves to the package's address on a chain that deploys on
      submission. A chain that parks submissions refuses a deployment with a non-empty `send`.
@@ -468,7 +469,7 @@ than `0x6901`, a wrong CLA included, and any other app instruction closes it, so
 through `Comm::set_expected_cla`, which would answer before the app could react. What the SDK
 answers on its own never reaches the app and leaves a session as it is: a frame it refuses, a
 command sent while another waits for the user or while a status page is up (`0x6901`), and the
-BOLOS request for the app's name and version, like any BOLOS instruction but quit. The BOLOS quit command exits the app, and the
+BOLOS request for the app's name and version, like any BOLOS instruction but quit. The BOLOS quit command exits the app, as does a certificate command the system fails on in a way the SDK does not know, and the
 session with it. During "Show address" a command does reach the app, which answers it `0x6901`
 and leaves the session as it is. The app exits if it cannot deliver its own reply; the SDK
 sends its own answers without that check.
@@ -592,7 +593,9 @@ Each message is labelled "Message N", followed by the transaction fields.
 
 ### Reject package
 
-`/vm.m_reject_pkg`.
+`/vm.m_reject_pkg`: it deletes the submission parked at the path, leaves a package already live
+there as it is, and refunds no submission charge. The chain takes it from an approver, from
+the submitter, or from the owner of the live package at that path.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00000.png" width="96" alt="test_sign_clear_reject_pkg 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00001.png" width="96" alt="test_sign_clear_reject_pkg 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00002.png" width="96" alt="test_sign_clear_reject_pkg 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00003.png" width="96" alt="test_sign_clear_reject_pkg 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00004.png" width="96" alt="test_sign_clear_reject_pkg 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_reject_pkg/00005.png" width="96" alt="test_sign_clear_reject_pkg 5"></p>
 

@@ -695,7 +695,7 @@ fn a_deployment_goes_to_a_realm_or_a_pure_package() {
     for (path, realm) in [
         ("gno.land/r/demo/hello", true),
         ("gno.land/r/demo", true),
-        ("gno.land/p/nt/ufmt", false),
+        ("gno.land/p/nt/ufmt/v0", false),
         ("gno.land/r/demo/internal/x", true),
         ("gno.land/r/demo/x_tests", true),
         ("gno.land/p/demo/x/v2", false),
