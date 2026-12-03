@@ -104,8 +104,9 @@ even for an account whose key is already on chain.
 
 #### When a session closes
 
-A session survives only its own chunks. What a host does after an answer other
-than `OK` depends on who answered:
+A session is closed by its last chunk, by any command the app refuses and by
+any other app instruction. What the SDK answers on its own leaves it open.
+What a host does after an answer other than `OK` depends on who answered:
 
 - **The app refused the command.** Any error status from a chunk other than
   `COMMAND_NOT_ACCEPTED`, any command with a wrong CLA, INS, P1 or P2, and any
@@ -121,8 +122,10 @@ than `OK` depends on who answered:
   BOLOS commands included. None of these closes the session.
 - **A BOLOS command (CLA `0xB0`).** The SDK answers these before the app sees
   them. Asking for the app's name and version (`B0 01`) leaves a session as it
-  is, as do the certificate command (`B0 06`), which the operating system
-  answers, and a BOLOS instruction the SDK does not know, answered `0x6E01`.
+  is, as do the certificate command (`B0 06`), which the SDK hands to the
+  operating system when it carries data and answers `WRONG_APDU_LENGTH` when
+  it carries none, and a BOLOS instruction the SDK does not know, answered
+  `0x6E01`.
   The quit command (`B0 A7`), sent between two chunks, exits the app, and
   the session with it: after the app is opened again the host starts at
   step 1.
@@ -145,9 +148,10 @@ open.
 
 The payload must be byte for byte what gno renders, and must pass the checks
 gno makes on a message without chain state, which `docs/GNO.instructions.md`
-lists with their two exceptions. A payload chunk (`P1 = 0x01`) sent without an
-open session returns `TX_NO_SESSION` before anything about it is looked at, its
-length included.
+lists, with the one it applies in part. A well-formed payload chunk
+(`P1 = 0x01`, `P2 = 0x00` or `0x80`) sent without an open session returns
+`TX_NO_SESSION` before anything about its data is looked at, its length
+included. Another P2 returns `WRONG_P1P2` first.
 
 The payload is checked as it arrives, and each check runs when what it needs
 is complete. That is sometimes later than the bytes at fault, so the status is
@@ -232,7 +236,9 @@ whose `std.SignDataPayload` builds these bytes and whose `gnokey sign-data`
 signs them. gno v1.8.0 has neither.
 
 Only `chain_id` and the four fields of `value` vary. The chain ID is not empty.
-The device refuses any other account number, sequence, gas, fee or memo, a
+The limits of every payload apply first: a value of 513 bytes, a memo
+included, and a review over 3072 bytes return `TX_TOO_LARGE`. Within them, the
+device refuses any other account number, sequence, gas, fee or memo, a
 second message of either kind, and a `data`, `origin` or `purpose` outside the
 rules of `docs/GNO.instructions.md`, all with `TX_PARSING_FAIL`. `signer` must
 be the address at the path (`TX_WRONG_SIGNER`). `data` is at most 512 bytes.
@@ -293,10 +299,10 @@ message 1  /vm.m_addpkg  gno.land/r/demo/hello
 
 It exits with status 1 and a message, having printed no fingerprint, when the
 input is over 64 MiB, is not JSON, has both or neither of `msg` and `msgs`,
-holds a message without an `@type`, holds an `m_addpkg` or `m_run` whose
+holds a message whose `@type` is not a non-empty string, holds an `m_addpkg` or `m_run` whose
 package is missing, malformed or without files, or holds no such message at
 all. It also fails if it cannot write its output. A package must have exactly
-the keys `files`, `name`, `path` and optionally `type`, and a file `body` and
+the keys `files`, `name`, `path` and optionally `type`, which is then an object, and a file `body` and
 `name`. The tool reads the message list, each message's type and the packages:
 in those objects a repeated key is refused, and in the strings it reads there
 (types, package names and paths, file names and bodies) an unpaired surrogate

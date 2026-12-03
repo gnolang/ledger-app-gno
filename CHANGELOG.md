@@ -48,10 +48,12 @@ three numbers from 0 to 255 and no suffix, since `GET_VERSION` reports one byte 
   realm or to a name that is not an identifier, an approval without a package, a session without
   1 to 8 valid allow-paths, with a period over 30 days or with the account's own key, and a
   package whose name, path or file names gno refuses, that has no file to execute, that is
-  deployed without a `gnomod.toml` of at most 4096 bytes, or that sends coins to a pure package. Two checks are applied in part: a function name's non-ASCII
-  characters are not classified, and a session key is not checked to be a point of the curve.
+  deployed without a `gnomod.toml` of at most 4096 bytes, or that sends coins to a pure package. One check is applied in part: a function name's non-ASCII
+  characters are not classified. Like gno, the device does not check that a session key is a
+  point of the curve.
 - A space the screen would not let the user count, at either end of a value or after another
-  space, is shown as `\x20`, so no two values of a field display alike.
+  space, is shown as `\x20`, so no two byte strings shown through the device's escaping
+  display alike.
 - `max_deposit` must be empty (chain default) or a single `ugnot` coin. This is the device's rule,
   narrower than gno's, so that the cap shown is the one the chain applies.
 - Review text whose length the payload sets is charged against its budget before its displayed

@@ -30,8 +30,10 @@ class P2(IntEnum):
 
 
 class Errors(IntEnum):
-    """Every status word of docs/APDU.md; test_status_words.py keeps the
-    two and `AppSW` in src/main.rs in step."""
+    """The app's status words, as the table of docs/APDU.md lists them;
+    test_status_words.py keeps the two and `AppSW` in src/main.rs in step.
+    Statuses of the SDK and the operating system, such as 0x5515 on a locked
+    device, are not here."""
 
     SW_OK = 0x9000
     SW_COMMAND_NOT_ACCEPTED = 0x6901

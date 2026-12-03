@@ -16,7 +16,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from apdu_script import APDU_HEADER_LEN, ScriptError, parse_install_script
+from apdu_script import APDU_HEADER_LEN, APP_NAME, ScriptError, parse_install_script
 from ledgerblue.comm import get_possible_error_cause, getDongle
 from ledgerblue.commException import CommException
 from ledgerblue.deployed import getDeployedSecretV2
@@ -104,6 +104,8 @@ def load_bundle(bundle_dir: Path) -> Bundle:
     manifest = json.loads(manifest_path.read_text())
     if manifest.get("schema") != MANIFEST_SCHEMA:
         raise InstallerError(f"Unsupported bundle format (schema {manifest.get('schema')!r}).")
+    if manifest["app_name"] != APP_NAME:
+        raise InstallerError(f"This bundle is for {manifest['app_name']!r}: this installer only handles {APP_NAME!r}.")
     apps = [
         AppEntry(
             device=entry["device"],

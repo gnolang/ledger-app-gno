@@ -41,7 +41,7 @@ jobs:
       # The fuzz oracles' own tests. The crate is built from a copy outside
       # the tree, where the device's cargo config does not apply.
       - run: |
-          cp -R src host-tests fuzz "${RUNNER_TEMP}/"
+          tar --exclude=./host-tests/target -cf - ./src ./host-tests ./fuzz | tar -C "${RUNNER_TEMP}" -xf -
           cd "${RUNNER_TEMP}/fuzz" && cargo test --lib
 
   vectors:

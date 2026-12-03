@@ -114,7 +114,8 @@ docker run --rm -v "$(pwd -P):/app" ghcr.io/ledgerhq/ledger-app-builder/ledger-a
 ```
 
 `--device` is one of `nanosp`, `nanox`, `stax`, `flex`, `apex_p`: Ragger says `nanosp` where
-`cargo ledger` says `nanosplus`. `tests/standalone/usage.md` has the other options, and the
+`cargo ledger` says `nanosplus`. On Speculos, `all`, `all_nano` and `all_eink` run several
+devices in turn, each of which must have been built. `tests/standalone/usage.md` has the other options, and the
 procedure for a git worktree, where this command fails because `.git` is not a directory.
 
 #### Emulator
@@ -166,7 +167,8 @@ binaries and load the app without git, Docker or Python, on the same four device
 
 - `develop` is the integration branch: pull requests target it, and it is the branch Ledger
   builds for its test providers. The release pull request, from `develop` to `main`, is the
-  usual exception; the pull request template asks any other to say why.
+  usual exception; the pull request template allows another target for a good reason, which
+  the description should give.
 - `main` holds released code. A release merges `develop` into `main` with a merge commit, and a
   tag `x.y.z` on it triggers the release workflow. That is a convention: the workflow builds
   whatever commit the tag names, after that commit's host and functional tests pass.
@@ -187,11 +189,13 @@ but reference screens:
   suite on each (see [tests/](tests/)).
 * The host-side parser tests, a check that `tests/vectors/sign_docs.json` is what `tools/vectors`
   writes with the pinned gno (which renders the transactions and signs every payload; the tool
-  renders the two proofs), the tests of `tools/fingerprint` against `tests/vectors/fingerprints.json`, and
-  the tests of the installer bundle script.
+  renders the two proofs), the tests of `tools/fingerprint` against `tests/vectors/fingerprints.json`, the
+  fuzz oracles' own tests (`cargo test --lib` on a copy of `fuzz/` outside the tree), and the
+  tests of the installer and of its bundle script under `tools/sideload`.
 * CodeQL analysis (`security-and-quality` queries) of the Rust sources, workflows and test client.
 * ClusterFuzzLite fuzzing of the parser, signature conversion and source scanner: 5 minutes on a
-  pull request, 10 on a push, and 5 hours weekly or on demand.
+  pull request, 10 on a push, and 5 hours weekly or on demand, followed then by up to 30
+  minutes of corpus pruning.
 * `cargo audit` of the app's and the host tests' dependencies.
 * Lint: Ledger's lint workflow for the Rust sources, Ruff and mypy for the Python test client,
   and a spelling check.

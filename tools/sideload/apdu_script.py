@@ -11,7 +11,13 @@ it.
 
 import re
 
+# The app this tool installs. The installer deletes the app of this name from the device.
+APP_NAME = "Gno.land"
+
 APDU_HEADER_LEN = 5
+# The secure channel pads a command's data to the next multiple of 16 bytes, with at least one byte of
+# padding, and appends a 14-byte MAC. The result has to fit the APDU's one length byte.
+MAX_DATA_LEN = 239
 LENGTH_OFFSET = 4
 # CLA, INS, P1 and P2 of every loader command.
 LOADER_HEADER = bytes([0xE0, 0x00, 0x00, 0x00])
@@ -53,6 +59,8 @@ def parse_install_script(content: bytes, app_name: str) -> list[bytes]:
             raise ScriptError(
                 f"command {number} declares {apdu[LENGTH_OFFSET]} data bytes and holds {len(apdu) - APDU_HEADER_LEN}"
             )
+        if len(apdu) - APDU_HEADER_LEN > MAX_DATA_LEN:
+            raise ScriptError(f"command {number} is too long for the secure channel")
         if apdu[:LENGTH_OFFSET] != LOADER_HEADER:
             raise ScriptError(f"command {number} does not have the loader's header")
         if OPERANDS_LEN.get(apdu[APDU_HEADER_LEN], len(apdu) - APDU_HEADER_LEN - 1) != len(apdu) - APDU_HEADER_LEN - 1:

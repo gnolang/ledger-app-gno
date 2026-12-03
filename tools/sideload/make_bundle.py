@@ -23,16 +23,13 @@ try:
 except ModuleNotFoundError as e:
     raise SystemExit("Missing dependency 'pyelftools'. Install it with: python3 -m pip install pyelftools") from e
 
-from apdu_script import ScriptError, parse_install_script
+from apdu_script import APP_NAME, ScriptError, parse_install_script
 
 MANIFEST_NAME = "manifest.json"
-# The installer deletes the app of this name from the device, to install and to uninstall.
-APP_NAME = "Gno.land"
+STAGED_NAME = "bundle"
 MANIFEST_SCHEMA = 1
-MANIFEST_KEYS = {"schema", "app_name", "app_version", "source", "apps"}
-ENTRY_KEYS = {"device", "target_id", "api_level", "sdk_version", "app_hash", "apdu_file", "apdu_sha256"}
 # The app hash `cargo ledger build` writes, which the device shows during the installation.
-APP_HASH = re.compile(r"[0-9a-f]{64}")
+APP_HASH = re.compile(rb"[0-9a-f]{64}\n")
 METADATA_SECTIONS = ("target", "target_id", "app_name", "app_version", "api_level", "sdk_version")
 # The Nano X OS rejects apps loaded outside Ledger Live.
 SIDELOAD_UNSUPPORTED_TARGETS = {"nanox"}
@@ -87,97 +84,48 @@ def check_target(device: str, target_id: str) -> None:
         raise SystemExit(f"Unsupported target {device} ({target_id}). Supported targets: {supported}")
 
 
-def bundle_files(directory: Path) -> dict[str, str] | None:
-    """Return the SHA-256 expected of each file of the bundle in `directory`, or None if it holds anything else.
-
-    An empty directory has no file. A script is expected to have the checksum the manifest records.
-    """
-    content = list(directory.iterdir())
-    if not content:
-        return {}
-    manifest_path = directory / MANIFEST_NAME
-    if manifest_path.is_symlink() or not manifest_path.is_file():
-        return None
-    try:
-        manifest_bytes = manifest_path.read_bytes()
-        manifest = json.loads(manifest_bytes)
-    except ValueError:
-        return None
-    if not isinstance(manifest, dict) or manifest.keys() != MANIFEST_KEYS or manifest["schema"] != MANIFEST_SCHEMA:
-        return None
-    entries = manifest["apps"]
-    if not isinstance(entries, list) or not all(isinstance(entry, dict) and entry.keys() == ENTRY_KEYS for entry in entries):
-        return None
-    if not all(isinstance(entry["apdu_file"], str) and isinstance(entry["apdu_sha256"], str) for entry in entries):
-        return None
-    expected = {entry["apdu_file"]: entry["apdu_sha256"] for entry in entries}
-    expected[MANIFEST_NAME] = hashlib.sha256(manifest_bytes).hexdigest()
-    if {path.name for path in content} != expected.keys() or any(path.is_symlink() or not path.is_file() for path in content):
-        return None
-    return expected
-
-
-def remove_files(directory: Path, digests: dict[str, str]) -> None:
-    """Remove `directory` if it holds exactly files with these SHA-256, and otherwise nothing of it."""
-    try:
-        paths = [directory / name for name in digests]
-        if not all(not p.is_symlink() and hashlib.sha256(p.read_bytes()).hexdigest() == digests[p.name] for p in paths):
-            raise OSError
-        for path in paths:
+def discard_staged(work_dir: Path, written: list[Path]) -> None:
+    """Remove the files this run wrote in its own work directory, then the directory if nothing else is in it."""
+    for path in written:
+        with contextlib.suppress(OSError):
             path.unlink()
-        directory.rmdir()
+    try:
+        (work_dir / STAGED_NAME).rmdir()
+        work_dir.rmdir()
     except OSError:
-        print(f"Left {directory} in place: it holds files this tool did not write", file=sys.stderr)
+        print(f"Left {work_dir} in place: it is not empty", file=sys.stderr)
 
 
-def replace_bundle(out_dir: Path, files: dict[str, bytes]) -> None:
-    """Write `files` as the whole content of `out_dir`, leaving an existing bundle untouched on failure."""
+def write_bundle(out_dir: Path, files: dict[str, bytes]) -> None:
+    """Write `files` into `out_dir`, which must be absent or an empty directory. Nothing that exists is replaced."""
     # Not `resolve()`, which would follow a symlink given as the output.
     out_dir = Path(os.path.abspath(out_dir))
-    if out_dir.is_symlink():
-        raise SystemExit(f"Refusing to replace {out_dir}: it is a symbolic link")
-    if out_dir.exists() and (not out_dir.is_dir() or bundle_files(out_dir) is None):
+    if out_dir.is_symlink() or (os.path.lexists(out_dir) and (not out_dir.is_dir() or any(out_dir.iterdir()))):
         raise SystemExit(
-            f"Refusing to replace {out_dir}: it is neither an empty directory nor a bundle holding only its own files"
+            f"Refusing to write into {out_dir}: it is not an empty directory. Remove the old bundle or choose another directory"
         )
 
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     work_dir = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.", dir=out_dir.parent))
-    staged = work_dir / "new"
-    previous = work_dir / "old"
-    previous_files: dict[str, str] | None = None
-    moved_aside = False
-    installed = False
+    staged = work_dir / STAGED_NAME
+    written: list[Path] = []
     try:
         staged.mkdir()
         for name, content in files.items():
-            (staged / name).write_bytes(content)
-
+            written.append(staged / name)
+            written[-1].write_bytes(content)
+    except BaseException:
+        discard_staged(work_dir, written)
+        raise
+    try:
+        # `rmdir` removes only an empty directory, and the rename fails on anything that took its place.
         if os.path.lexists(out_dir):
-            moved_aside = True
-            out_dir.rename(previous)
-            # The entry may have changed since it was checked. A symlink is not followed: it may no longer resolve from here.
-            if not previous.is_symlink() and previous.is_dir():
-                previous_files = bundle_files(previous)
-            if previous_files is None:
-                raise SystemExit(f"Refusing to replace {out_dir}: its content changed while the bundle was built")
+            out_dir.rmdir()
         staged.rename(out_dir)
-        installed = True
-    finally:
-        if moved_aside and not installed and os.path.lexists(previous):
-            # A failed restoration leaves the work directory in place: it holds the only copy.
-            try:
-                previous.rename(out_dir)
-            except BaseException:
-                print(f"The previous bundle was not restored. It is in {previous}: move it back to {out_dir}", file=sys.stderr)
-                raise
-        # Only files known to be this tool's are removed: anything else found there stays.
-        if installed and previous_files is not None:
-            remove_files(previous, previous_files)
-        if staged.is_dir():
-            remove_files(staged, {name: hashlib.sha256(content).hexdigest() for name, content in files.items()})
-        with contextlib.suppress(OSError):
-            work_dir.rmdir()
+    except OSError as e:
+        raise SystemExit(f"Could not move the bundle to {out_dir} ({e}). It is complete in {staged}") from None
+    with contextlib.suppress(OSError):
+        work_dir.rmdir()
 
 
 def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) -> dict:
@@ -219,16 +167,16 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
             parse_install_script(files[apdu_name], app_name)
         except ScriptError as e:
             raise SystemExit(f"{apdu_src} is not a complete install script: {e}") from None
-        app_hash = hash_src.read_text().strip()
+        app_hash = hash_src.read_bytes()
         if not APP_HASH.fullmatch(app_hash):
-            raise SystemExit(f"{hash_src} does not hold a SHA-256 in lowercase hexadecimal")
+            raise SystemExit(f"{hash_src} does not hold a SHA-256 in lowercase hexadecimal and a line feed")
         entries.append(
             {
                 "device": device,
                 "target_id": metadata["target_id"],
                 "api_level": metadata["api_level"],
                 "sdk_version": metadata["sdk_version"],
-                "app_hash": app_hash,
+                "app_hash": app_hash.decode().strip(),
                 "apdu_file": apdu_name,
                 "apdu_sha256": hashlib.sha256(files[apdu_name]).hexdigest(),
             }
@@ -247,7 +195,7 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
         "apps": entries,
     }
     files[MANIFEST_NAME] = (json.dumps(manifest, indent=2) + "\n").encode()
-    replace_bundle(out_dir, files)
+    write_bundle(out_dir, files)
     return manifest
 
 

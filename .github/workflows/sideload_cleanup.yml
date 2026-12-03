@@ -35,18 +35,20 @@ jobs:
             echo "${out}" >&2
             exit 1
           }
-          # A tag of this form that was made a regular release is not this
-          # workflow's to delete.
-          require_prerelease() {
-            local prerelease
-            prerelease=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$1" --jq .prerelease)
-            if [[ "${prerelease}" != "true" ]]; then
-              echo "::error::$1 is not a pre-release; it is left as it is" >&2
+          # Only a pre-release this workflow published for the same branch
+          # is its to delete: one a person made, or made a regular release, is
+          # left as it is.
+          require_own_build() {
+            local release
+            release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$1")
+            if [[ "$(jq -r .prerelease <<< "${release}")" != "true" ]] \
+              || ! jq -r .body <<< "${release}" | grep -qF "<!-- sideload-installer development build of $2 -->"; then
+              echo "::error::$1 is not this workflow's development build of $2; it is left as it is" >&2
               exit 1
             fi
           }
           if release_exists "${tag}"; then
-            require_prerelease "${tag}"
+            require_own_build "${tag}" "branch ${DELETED_BRANCH}"
             gh release delete "${tag}" --cleanup-tag --yes --repo "${GITHUB_REPOSITORY}"
             echo "Deleted ${tag}"
           else

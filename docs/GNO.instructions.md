@@ -91,6 +91,9 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
 - ECDSA secp256k1 over `SHA-256(sign_bytes)`, not the Keccak-256 the boilerplate used.
 - Return a 64-byte `R || S` signature with low-S. tm2 rejects any other length, and both of its
   verifiers reject high-S. Do not return DER.
+- The host puts the signature in the transaction with the signing path's compressed public key,
+  which `GET_PUBLIC_KEY` returns. gno refuses a signature that comes without its key, even for
+  an account whose key is on chain.
 
 ## Messages
 
@@ -130,9 +133,9 @@ the checks gno makes on a message without chain state (`src/tx/rules.rs`):
 - the VM keeper's checks of a deployment's path, files and coins;
 - the session rules of the auth handler and of `gno.land/pkg/gnoland/allow_paths.go`.
 
-Two of those checks are applied in part. A function name's non-ASCII characters are not
-classified, as letters or by case (see `m_call` below), and a session key is not checked to be a point of the curve,
-which gno does not check either.
+One of those checks is applied in part: a function name's non-ASCII characters are not
+classified, as letters or by case (see `m_call` below). And like gno, the device does not check
+that a session key is a point of the curve.
 
 The device does not apply what needs chain state or a Go parser: balances, existing accounts and
 sessions, the block time, the chain's domain, policies and parameters, and anything about a
@@ -168,7 +171,9 @@ still be refused by the chain for those reasons.
   top-level domain of 2 to 63 lowercase letters,
   and names that start with a lowercase letter and continue in lowercase letters and digits, with
   single `_` or `-` only between two of them. With more than one name it does not end in `_test`.
-  The path is at most 256 bytes, as no package has a longer one. `func` is a Go identifier, not
+  The path is one a deployment can have put a realm at (see "Package fields"): at most 256
+  bytes, not ending in `_test`, `_filetest` or `/filetests`, and ending in a valid package name
+  or in one followed by a single version. `func` is a Go identifier, not
   a keyword, and exported: it starts with an uppercase letter, which the VM requires of a
   function called from outside its package. Its ASCII characters are checked exactly; non-ASCII
   ones are let through, since the device carries no Unicode tables, and the chain refuses those
@@ -244,8 +249,8 @@ works like this:
    signing digest. Only the summary fields below are kept in RAM, never the payload.
 2. **Package fields.** As tm2's `MemPackage.ValidateBasic`, the GnoVM's `ValidateMemPackageAny`
    and the VM keeper require:
-   - `name` matches `[a-z][a-z0-9_]+`, so it has at least two characters, and is at most 256
-     bytes.
+   - `name` matches `[a-z][a-z0-9_]+`, so it has at least two characters, is at most 256
+     bytes, and is not a Go keyword, which no file's `package` clause could declare.
    - `path`, for `m_addpkg`, is at most 256 bytes and is a realm path (`domain.tld/r/...`, as
      `m_call` describes it) or a pure package path, the same with `p` for `r`. It does not end in
      `_test` or `_filetest`, and its last element is not `filetests`. The package's name is the last element of the path, or the one
@@ -264,7 +269,8 @@ works like this:
      one, `gno.mod`; next to a `gnomod.toml` gno does not read an `m_run`'s `gno.mod`, whatever
      its size. A larger one returns `TX_PARSING_FAIL` when its name closes, or for `gno.mod`
      when the package closes. For an `m_run` the chain then writes its own `gnomod.toml`, with
-     the assigned path, over the one submitted: the fingerprint covers the files as submitted. Names are in strictly ascending byte order, and no two differ by case alone.
+     the assigned path, adding it or replacing the one submitted: the fingerprint covers the
+     files as submitted. Names are in strictly ascending byte order, and no two differ by case alone.
      To check the latter in bounded memory the device remembers at most 16 names that hold an
      uppercase letter, and refuses a package with more.
    - At least one file is one the chain executes: a `.gno` file other than `*_test.gno` and
@@ -450,8 +456,8 @@ it is [gnolang/gno#6332](https://github.com/gnolang/gno/pull/6332). Keep `docs/A
 `tests/application_client/gno_command_sender.py` in sync; `test_status_words.py` checks the
 status words.
 
-A signing session lives only for its own chunks. Any command the app refuses, a wrong CLA
-included, and any other instruction closes it, so the app checks the CLA itself rather than
+A signing session ends with its last chunk. Any command the app refuses, a wrong CLA
+included, and any other app instruction closes it, so the app checks the CLA itself rather than
 through `Comm::set_expected_cla`, which would answer before the app could react. What the SDK
 answers on its own never reaches the app and leaves a session as it is: a frame it refuses, a
 command sent while another waits for the user or while a status page is up (`0x6901`), and the

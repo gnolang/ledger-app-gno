@@ -138,8 +138,10 @@ fn package_names_follow_gno() {
     let too_long = "a".repeat(rules::MAX_NAME_LEN + 1);
     each(
         rules::check_package_name,
-        &["ab", "hello", "a_1", "a_", &longest],
-        &["", "a", "1a", "_a", "Hello", "a-b", "a.b", &too_long],
+        &["ab", "hello", "a_1", "a_", "form", "types", &longest],
+        &[
+            "", "a", "1a", "_a", "Hello", "a-b", "a.b", "for", "go", "type", "package", &too_long,
+        ],
     );
 }
 
@@ -150,14 +152,21 @@ fn a_call_targets_a_realm_and_a_function() {
         &[
             "gno.land/r/demo/boards",
             "gno.land/r/demo",
-            "a.b.land/r/x/y-z_w",
-            "gno.land/r/a_test",
+            "a.b.land/r/x-y/z_w",
             "gno.land/r/demo/internals",
             "gno.land/r/demo/x_tests",
+            "gno.land/r/demo/boards/v2",
         ],
         &[
             "",
-            "gno.land/p/demo/x",
+            // No deployment can put a realm at these.
+            "a.b.land/r/x/y-z",
+            "gno.land/r/a_test",
+            "gno.land/r/demo/x",
+            "gno.land/r/demo/for",
+            "gno.land/r/demo/boards/v2/v3",
+            "gno.land/r/demo/filetests",
+            "gno.land/p/demo/boards",
             "gno.land/e/x/run",
             "gno.land/r",
             "gno.land/r/",

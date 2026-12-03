@@ -33,7 +33,7 @@ Ledger hardware-wallet application for gno.land, named "Gno.land" on the device,
 - `src/handlers/` — a handler each for `GET_VERSION`, `GET_PUBLIC_KEY` and `SIGN_TX`, returning `Result<CommandResponse, AppSW>`.
 - `src/tx/` — the sign-doc parser. **No SDK dependency**: hashing comes in through the `Hashes` trait, so `host-tests` compiles the same files for the host. Keep it that way.
   - `json.rs` — streaming lexer for the strict JSON subset amino emits (no whitespace, numbers or literals).
-  - `schema.rs` — every accepted key, in amino's sorted order, with its review label and rank.
+  - `schema.rs` — every accepted key, in amino's sorted order, whether it is required, and what kind of value it holds. A field's review label and rank are in the schema for the generic kinds (addresses, coins) and in `Parser::end_leaf` for the others.
   - `mod.rs` — `Parser`: walks the schema, validates values, collects review fields, computes package fingerprints.
   - `encoding.rs` — bech32, base64, canonical decimals, GNOT amounts, UTC dates, escaping for display.
   - `rules.rs` — the stateless checks gno makes before executing a message: names and paths of packages and files, realm and deployment paths, session allow-paths, and gno's limits.
@@ -51,7 +51,7 @@ To support a new message type:
 
 1. Add its schema to `src/tx/schema.rs`, its review fields and any gate (`Review::blind`, `Review::runs_code`) to `src/tx/mod.rs`, and gno's stateless checks of it to `src/tx/rules.rs`.
 2. Add a case to `tools/vectors/main.go` and regenerate `tests/vectors/sign_docs.json`. A vector carries at most one package, in its first message, which is what the fingerprint tests read. If the case carries a package, add its fingerprint to `tests/vectors/fingerprints.json` by hand, under the case's name: no tool writes that file. `jq -r '.vectors[] | select(.name == "<case>") | .sign_bytes' tests/vectors/sign_docs.json | (cd tools/fingerprint && go run .)` prints it, and `host-tests` and `(cd tools/fingerprint && go test ./...)` both check the file against every vector that carries a package.
-3. Add expectations to `host-tests/tests/` and to `tests/standalone/test_sign_cmd.py`, and create its reference screens on every device, in the container of `tests/standalone/usage.md`, after building for that device: `pytest tests/standalone --device stax --golden_run -k 'test_sign_clear and send_memo'` does it for the existing `send_memo` case; put the new test's name and parameter in its place (`pytest --collect-only -q` lists them, and they are not always the snapshot directory's name), and repeat for `nanox`, `nanosp`, `flex` and `apex_p`.
+3. Add expectations to `host-tests/tests/` and to `tests/standalone/test_sign_cmd.py`, and create its reference screens on every device, in the container of `tests/standalone/usage.md`, after building for that device: `pytest tests/standalone --device stax --golden_run -k 'test_sign_clear and send_memo'` does it for the existing `send_memo` case; put the new test's name and parameter in its place (`pytest tests/standalone --device stax --collect-only -q` lists them, and they are not always the snapshot directory's name), and repeat for `nanox`, `nanosp`, `flex` and `apex_p`.
 4. Describe it in `docs/GNO.instructions.md`, with its screens.
 
 ### UI (NBGL)
@@ -70,7 +70,7 @@ The generic embedded/Rust rules are imported above; the points below are this ap
 - `#![no_std]` — `extern crate alloc` is declared in `main.rs` (and in `host-tests/src/lib.rs`); use `alloc::{vec::Vec, string::String, format}`. Never reference `std::`.
 - Treat APDU bytes as untrusted input — validate lengths and structure before parsing.
 - Secrets derived from the seed must never be stored, exported, or shown to the user. `ECPrivateKey` zeroes itself on drop; keep keys scoped to the call that needs them.
-- Use `ledger_device_sdk::log::debug!` around APDU entry points, crypto calls, and parsing. The logs appear in a build with the `debug` feature (`cargo ledger build nanosplus -- --features debug`); Speculos's GDB server is the other way to look inside a run.
+- Use `ledger_device_sdk::log::debug!` when adding code around APDU entry points, crypto calls, and parsing; today the one such log reports why a sign doc was refused. The logs appear in a build with the `debug` feature (`cargo ledger build nanosplus -- --features debug`); Speculos's GDB server is the other way to look inside a run.
 - The only blind-signing path is package messages behind the "Packages" setting. Do not add others.
 - `GET_PUBLIC_KEY` with `P1 = 0x00` returns the key without a screen, as wallets need to list accounts. Signing always goes through a review.
 

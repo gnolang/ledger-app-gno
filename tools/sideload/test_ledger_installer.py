@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import hashlib
 import io
+import json
 import sys
 import tempfile
 import types
@@ -32,7 +33,7 @@ except ModuleNotFoundError:
         sys.modules[module_name] = module
 
 import ledger_installer
-from test_make_bundle import install_script
+from test_make_bundle import apdu, install_script
 
 STAX_TARGET_ID = 0x33200004
 
@@ -50,8 +51,21 @@ class FakeDongle:
 
 
 class FakeLoader:
+    """Wraps as ledgerblue's `HexLoader.scpWrap` does for these devices, without the encryption."""
+
     def scpWrap(self, data: bytes) -> bytes:
-        return data
+        padded = data + b"\x80"
+        padded += bytes(-len(padded) % 16)
+        return padded + bytes(14)
+
+
+def script_with_one_load(data_len: int) -> str:
+    """An install script whose only load command holds `data_len` data bytes, opcode and offset included."""
+    lines = install_script().splitlines()
+    chunk_len = data_len - 3
+    load = apdu(0x06, 0, 0, *([0x5A] * chunk_len))
+    crc = apdu(0x08, 0, 0, *chunk_len.to_bytes(4, "big"), 0xAB, 0xCD)
+    return "\n".join([*lines[:3], load, lines[6], crc, lines[8]]) + "\n"
 
 
 class InstallTest(unittest.TestCase):
@@ -99,7 +113,8 @@ class InstallTest(unittest.TestCase):
     def test_complete_script_is_sent_in_full(self) -> None:
         script = install_script()
         output = self.install(script)
-        self.assertEqual(self.dongle.sent[1:], [bytes.fromhex(line) for line in script.splitlines()])
+        wrapped = [FakeLoader().scpWrap(bytes.fromhex(line)[5:]) for line in script.splitlines()]
+        self.assertEqual(self.dongle.sent[1:], [bytes([0xE0, 0, 0, 0, len(data)]) + data for data in wrapped])
         self.assertIn("is installed on your device", output)
 
     def test_script_without_its_final_command_is_not_sent(self) -> None:
@@ -123,6 +138,36 @@ class InstallTest(unittest.TestCase):
         self.assert_nothing_sent(short_create, "command 2 has operands of the wrong size")
         wrong_header = "\n".join([*lines[:3], "e1" + lines[3][2:], *lines[4:]]) + "\n"
         self.assert_nothing_sent(wrong_header, "command 4 does not have the loader's header")
+
+    def test_longest_command_the_secure_channel_takes(self) -> None:
+        self.install(script_with_one_load(239))
+        self.assertEqual(max(len(sent) for sent in self.dongle.sent), 5 + 254)
+
+        self.assertGreater(len(FakeLoader().scpWrap(bytes(240))), 255)
+        self.assert_nothing_sent(script_with_one_load(240), "command 4 is too long for the secure channel")
+
+    def test_bundle_of_another_app_is_refused_before_any_exchange(self) -> None:
+        bundle_dir = self.script_path.parent
+        manifest = {
+            "schema": 1,
+            "app_name": "Bitcoin",
+            "app_version": "1.0.0",
+            "source": {"ref": "local", "commit": "", "official": False},
+            "apps": [],
+        }
+        (bundle_dir / "manifest.json").write_text(json.dumps(manifest))
+        connect = mock.Mock()
+        for uninstall in (False, True):
+            with self.subTest(uninstall=uninstall), mock.patch.object(ledger_installer, "connect", connect):
+                args = argparse.Namespace(bundle=bundle_dir, list=False, yes=True, verbose=False, uninstall=uninstall)
+                with self.assertRaises(ledger_installer.InstallerError) as raised:
+                    ledger_installer.run(args)
+                self.assertIn("this installer only handles 'Gno.land'", str(raised.exception))
+                connect.assert_not_called()
+
+        manifest["app_name"] = "Gno.land"
+        (bundle_dir / "manifest.json").write_text(json.dumps(manifest))
+        self.assertEqual(ledger_installer.load_bundle(bundle_dir).app_name, "Gno.land")
 
     def test_script_of_another_app_is_not_sent(self) -> None:
         self.assert_nothing_sent(install_script(app_name="Bitcoin"), "does not delete the app named 'Gno.land'")

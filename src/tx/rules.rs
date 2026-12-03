@@ -98,11 +98,41 @@ pub fn is_executed_file(name: &[u8]) -> bool {
     name.ends_with(b".gno") && !is_test_file(name)
 }
 
+/// Go's keywords, which no package can be named: gno reads the name from the
+/// `package` clause of its files.
+const KEYWORDS: [&[u8]; 25] = [
+    b"break",
+    b"case",
+    b"chan",
+    b"const",
+    b"continue",
+    b"default",
+    b"defer",
+    b"else",
+    b"fallthrough",
+    b"for",
+    b"func",
+    b"go",
+    b"goto",
+    b"if",
+    b"import",
+    b"interface",
+    b"map",
+    b"package",
+    b"range",
+    b"return",
+    b"select",
+    b"struct",
+    b"switch",
+    b"type",
+    b"var",
+];
+
 /// `rePkgName` of `gnovm/pkg/gnolang/nodes.go`, `[a-z][a-z0-9_]+`, which is
-/// tm2's with one more character.
+/// tm2's with one more character, and not a keyword.
 pub fn check_package_name(name: &[u8]) -> Result<(), Error> {
     const MIN_LEN: usize = 2;
-    check(name.len() <= MAX_NAME_LEN && is_std_segment(name, MIN_LEN))
+    check(name.len() <= MAX_NAME_LEN && is_std_segment(name, MIN_LEN) && !KEYWORDS.contains(&name))
 }
 
 /// A segment of `rePkgPathStd`: a lowercase letter, then `[a-z0-9_]`.
@@ -182,15 +212,10 @@ fn user_path(path: &[u8]) -> Option<(u8, usize)> {
     (names >= 1).then_some((letter, names))
 }
 
-/// What `m_call` may target: `IsRealmPath` and not `IsInternalPath`. A realm
-/// path is `domain.tld/r/name[/name...]`, and its part after the first name
-/// does not end in `_test`.
+/// What `m_call` may target: a realm (`IsRealmPath`) that a deployment can
+/// have put there and that is not internal (`IsInternalPath`).
 pub fn check_realm_path(path: &[u8]) -> Result<(), Error> {
-    check(path.len() <= MAX_NAME_LEN)?;
-    let (letter, names) = user_path(path).ok_or(Error::InvalidValue)?;
-    check(letter == b'r')?;
-    // The part after the first name, which gno calls the repo.
-    check(names == 1 || !path.ends_with(b"_test"))?;
+    check(check_parked_path(path)?)?;
     // gno looks at the first "/internal" only.
     const INTERNAL: &[u8] = b"/internal";
     let internal = path
@@ -242,11 +267,12 @@ pub fn check_name_matches_path(name: &[u8], path: &[u8]) -> Result<(), Error> {
     check(name == package_name_at(path)?)
 }
 
-/// A path at which a package can await approval: one a deployment may have,
-/// whose package would have a name gno accepts.
-pub fn check_parked_path(path: &[u8]) -> Result<(), Error> {
-    check_deploy_path(path)?;
-    check_package_name(package_name_at(path)?)
+/// A path at which a package can exist: one a deployment may have, whose
+/// package would have a name gno accepts. Returns whether it is a realm's.
+pub fn check_parked_path(path: &[u8]) -> Result<bool, Error> {
+    let realm = check_deploy_path(path)?;
+    check_package_name(package_name_at(path)?)?;
+    Ok(realm)
 }
 
 /// The function of an `m_call`: Go's `token.IsIdentifier`, so letters, digits
