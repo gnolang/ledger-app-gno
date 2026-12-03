@@ -6,8 +6,8 @@ name: Build the sideload installer
 #
 # Where the installers are published:
 # - Release tag (called from release.yml): attached to that GitHub release.
-# - Manual run on any branch: rolling pre-release `build-<branch>`, replaced on each run and deleted by
-#   sideload_cleanup.yml when the branch is deleted.
+# - Manual run on any branch: a pre-release of its own, `build-<branch>-<run>-<attempt>`. Nothing
+#   replaces or deletes it; maintainers remove old ones by hand.
 
 on:
   workflow_call:
@@ -46,6 +46,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
           REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           official=false
           if [ -n "${RELEASE_TAG}" ]; then
@@ -54,9 +55,22 @@ jobs:
             official=true
             publish_tag="${RELEASE_TAG}"
           else
+            # A development build is of a branch, whose name the bundle
+            # records: printable ASCII, and short enough for that field.
+            if [[ "${REF_TYPE}" != "branch" ]]; then
+              echo "::error::run this workflow on a branch, not on a ${REF_TYPE}" >&2
+              exit 1
+            fi
+            if ! LC_ALL=C grep -qxE '[ -~]{1,248}' <<< "${REF_NAME}"; then
+              echo "::error::the branch name must be 1 to 248 printable ASCII characters" >&2
+              exit 1
+            fi
             build_sha="${GITHUB_SHA}"
             source_ref="branch ${REF_NAME}"
-            publish_tag="build-$(printf '%s' "${REF_NAME}" | tr -c 'A-Za-z0-9._-' '-')"
+            # A tag of its own for every run: a development build replaces
+            # nothing and no workflow deletes one. The publishing job adds
+            # its attempt number.
+            publish_tag="build-$(printf '%s' "${REF_NAME}" | tr -c 'A-Za-z0-9._-' '-')-${GITHUB_RUN_NUMBER}"
           fi
           {
             echo "build_sha=${build_sha}"
@@ -179,9 +193,6 @@ jobs:
     needs: [context, installer]
     if: ${{ !cancelled() && needs.context.result == 'success' && needs.installer.result == 'success' }}
     runs-on: ubuntu-latest
-    # Serialize runs targeting the same pre-release, which is deleted and recreated.
-    concurrency:
-      group: sideload-publish-${{ needs.context.outputs.publish_tag }}
     permissions:
       contents: write
       id-token: write
@@ -212,79 +223,25 @@ jobs:
         if: ${{ needs.context.outputs.official == 'true' }}
         run: gh release upload "${PUBLISH_TAG}" installers/* --clobber --repo "${GITHUB_REPOSITORY}"
 
-      - name: Replace development pre-release
+      - name: Publish development pre-release
         if: ${{ needs.context.outputs.official != 'true' }}
         run: |
-          # Only a 404 means there is no such release: any other failure stops
-          # the job instead of passing for "nothing to do".
-          release_exists() {
-            local out
-            if out=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$1" --silent 2>&1); then
-              return 0
-            fi
-            if grep -q "HTTP 404" <<< "${out}"; then
-              return 1
-            fi
-            echo "${out}" >&2
-            exit 1
-          }
-          # Only a pre-release this workflow published for the same branch
-          # is its to delete: one a person published, or made a regular
-          # release, is left as it is.
-          require_own_build() {
-            local release
-            release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$1")
-            release_id=$(jq -r .id <<< "${release}")
-            local tagged marker first
-            # The first line of the notes records the branch and the commit
-            # the release was built from, which is where its tag was put. It
-            # is compared as text with the line this branch and the tag's
-            # commit would give: a tag moved since is not ours either.
-            tagged=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$1" --jq '.object.type + " " + .object.sha')
-            marker="<!-- sideload-installer development build of $2 at ${tagged#commit } -->"
-            first=$(jq -r '.body | split("\n")[0] | rtrimstr("\r")' <<< "${release}")
-            if [[ "$(jq -r .prerelease <<< "${release}")" != "true" ]] \
-              || [[ "$(jq -r .author.login <<< "${release}")" != "github-actions[bot]" ]] \
-              || [[ "${tagged}" != "commit "* ]] || [[ "${first}" != "${marker}" ]]; then
-              echo "::error::$1 is not this workflow's development build of $2; it is left as it is" >&2
-              exit 1
-            fi
-            tag_commit="${tagged#commit }"
-          }
-          # Deletes the release that was checked, by its ID, and its tag only
-          # if the tag still points at the commit that was checked: git
-          # refuses the push otherwise, and the tag stays.
-          delete_own_build() {
-            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${release_id}"
-            git init --quiet "${RUNNER_TEMP}/lease"
-            git -C "${RUNNER_TEMP}/lease" push --force-with-lease="refs/tags/$1:${tag_commit}" \
-              "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ":refs/tags/$1"
-          }
-          if release_exists "${PUBLISH_TAG}"; then
-            require_own_build "${PUBLISH_TAG}" "${SOURCE_REF}"
-            delete_own_build "${PUBLISH_TAG}"
-          fi
-          # A tag of that name with no release is someone else's: creating
-          # the release would adopt it, and a later run would delete it.
-          if out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${PUBLISH_TAG}" --silent 2>&1); then
-            echo "::error::the tag ${PUBLISH_TAG} exists without a development build; it is left as it is" >&2
-            exit 1
-          elif ! grep -q "HTTP 404" <<< "${out}"; then
-            echo "${out}" >&2
-            exit 1
-          fi
+          tag="${PUBLISH_TAG}-${GITHUB_RUN_ATTEMPT}"
+          # Creating the tag fails if the name is taken, so the release below
+          # is never attached to a tag someone else made.
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${tag}" -f sha="${BUILD_SHA}" --silent
           cat > notes.md <<EOF
-          <!-- sideload-installer development build of ${SOURCE_REF} at ${BUILD_SHA} -->
           > [!WARNING]
           > **Development build, not an official release.** Built from ${SOURCE_REF} at commit ${BUILD_SHA}.
           > It may contain unfinished, untested or unreviewed code: install it on a test device only.
 
           Download the installer for your computer below and follow [the instructions](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${BUILD_SHA}/tools/sideload/README.md).
-          This pre-release is replaced on every new build of ${SOURCE_REF}.
+          Later builds of ${SOURCE_REF} are published separately; this one stays until someone deletes it.
           EOF
-          gh release create "${PUBLISH_TAG}" installers/* \
+          gh release create "${tag}" installers/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --target "${BUILD_SHA}" \
+            --verify-tag \
             --prerelease --latest=false \
             --title "Development build: ${SOURCE_REF}" \
             --notes-file notes.md

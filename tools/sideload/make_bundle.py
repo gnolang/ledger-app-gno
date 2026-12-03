@@ -28,6 +28,7 @@ from apdu_script import (
     MAX_SCRIPT_SIZE,
     SIDELOAD_TARGETS,
     ScriptError,
+    check_field,
     check_target,
     parse_install_script,
     read_at_most,
@@ -55,11 +56,11 @@ def read_elf_metadata(elf_path: Path) -> dict[str, str] | None:
             elf = ELFFile(f)
         except ELFError:
             return None
+        sections = {name: elf.get_section_by_name(f"ledger.{name}") for name in METADATA_SECTIONS}
+        if None in sections.values():
+            return None
         metadata = {}
-        for name in METADATA_SECTIONS:
-            section = elf.get_section_by_name(f"ledger.{name}")
-            if section is None:
-                return None
+        for name, section in sections.items():
             if section.data_size > MAX_SECTION_SIZE:
                 raise SystemExit(f"{elf_path}: section ledger.{name} is larger than {MAX_SECTION_SIZE} bytes")
             try:
@@ -151,8 +152,10 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
         device = metadata["target"]
         try:
             check_target(device, metadata["target_id"])
+            check_field("api_level", metadata["api_level"])
+            check_field("sdk_version", metadata["sdk_version"])
         except ValueError as e:
-            raise SystemExit(str(e)) from None
+            raise SystemExit(f"{elf_path}: {e}") from None
         apdu_src = elf_path.with_suffix(".apdu")
         hash_src = elf_path.with_suffix(".sha256")
         for required in (apdu_src, hash_src):
@@ -197,6 +200,12 @@ def make_bundle(target_dir: Path, out_dir: Path, source: dict[str, str | bool]) 
         "source": source,
         "apps": entries,
     }
+    try:
+        check_field("app_version", app_version)
+        check_field("ref", source.get("ref"))
+        check_field("commit", source.get("commit"))
+    except ValueError as e:
+        raise SystemExit(f"Refusing to write a manifest: {e}") from None
     files[MANIFEST_NAME] = (json.dumps(manifest, indent=2) + "\n").encode()
     if len(files[MANIFEST_NAME]) > MAX_MANIFEST_SIZE:
         raise SystemExit(f"The manifest would be larger than the {MAX_MANIFEST_SIZE} bytes the installer reads")

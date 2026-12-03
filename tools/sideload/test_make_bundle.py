@@ -42,7 +42,7 @@ read_elf_metadata = make_bundle.read_elf_metadata
 ELF_NAME = "app-gno"
 TARGET_IDS = {"nanos2": "0x33100004", "stax": "0x33200004", "flex": "0x33300004", "apex_p": "0x33400004"}
 LOCAL = {"ref": "local", "commit": "", "official": False}
-OFFICIAL = {"ref": "release 1.0.0", "commit": "abc", "official": True}
+OFFICIAL = {"ref": "release 1.0.0", "commit": "0123456789abcdef" * 2 + "01234567", "official": True}
 
 
 def apdu(*data: int) -> str:
@@ -367,14 +367,18 @@ class MakeBundleTest(unittest.TestCase):
                 self.data_size = len(content)
 
             def data(self) -> bytes:
+                if self.data_size > make_bundle.MAX_SECTION_SIZE:
+                    raise AssertionError("an oversized section was read")
                 return self.content
 
         class FakeELFFile:
             def __init__(self, stream: Any) -> None:
                 self.sections = json.load(stream)
 
-            def get_section_by_name(self, name: str) -> Section:
-                value = self.sections[name.removeprefix("ledger.")]
+            def get_section_by_name(self, name: str) -> Section | None:
+                value = self.sections.get(name.removeprefix("ledger."))
+                if value is None:
+                    return None
                 return Section(b"\xff" if value == "not text" else value.encode() + b"\n")
 
         with (
@@ -383,9 +387,18 @@ class MakeBundleTest(unittest.TestCase):
         ):
             return self.bundle(source)
 
-    def set_section(self, release: Path, name: str, value: str) -> None:
+    def set_section(self, release: Path, name: str, value: str | None) -> None:
+        """Set a section of an ELF stand-in, or take it away with None."""
         metadata = json.loads((release / ELF_NAME).read_text())
         (release / ELF_NAME).write_text(json.dumps({**metadata, name: value}))
+
+    def test_elf_without_a_section_is_skipped_whatever_its_other_sections_hold(self) -> None:
+        add_build(self.target_dir, "stax", "stax", "0x33200004")
+        other = add_build(self.target_dir, "other", "flex", "0x33300004")
+        self.set_section(other, "target_id", "1" * 300)
+        self.set_section(other, "app_name", "not text")
+        self.set_section(other, "sdk_version", None)
+        self.assertEqual([app["device"] for app in self.bundle_reading_sections(LOCAL)["apps"]], ["stax"])
 
     def test_elf_section_that_is_not_text_or_too_large_is_refused(self) -> None:
         stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
@@ -399,10 +412,6 @@ class MakeBundleTest(unittest.TestCase):
                 self.bundle_reading_sections(LOCAL)
             self.assertEqual(str(raised.exception), f"{stax / ELF_NAME}: section ledger.{name} is not valid UTF-8")
 
-        self.setUp()
-        stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
-        self.set_section(stax, "sdk_version", "1" * 255)
-        self.assertEqual(self.bundle_reading_sections(LOCAL)["apps"][0]["sdk_version"], "1" * 255)
         self.setUp()
         stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
         self.set_section(stax, "sdk_version", "1" * 256)
@@ -489,6 +498,45 @@ class MakeBundleTest(unittest.TestCase):
 
         with mock.patch.object(make_bundle, "MAX_SCRIPT_SIZE", script_size - 1):
             self.assert_refused(LOCAL, f"is not a complete install script: it is larger than {script_size - 1} bytes")
+
+    def test_metadata_that_is_not_plain_text_is_refused(self) -> None:
+        cases = {
+            "app_version is not three numbers from 0 to 255 joined by dots": [
+                ("app_version", value) for value in ("1.0", "1.0.0.0", "1.0.256", "01.0.0", "1.0.0\n  Flex", "1.0.x", "")
+            ],
+            "api_level is not 1 to 4 decimal digits": [("api_level", value) for value in ("", "25\n", "2 5", "12345", "v25")],
+            "sdk_version is not 1 to 64 printable ASCII characters": [
+                ("sdk_version", value) for value in ("", "1.0\n2", "1.0\x1b[2K", "é", "1" * 65)
+            ],
+        }
+        for message, changes in cases.items():
+            for name, value in changes:
+                with self.subTest(name=name, value=value):
+                    self.setUp()
+                    self.set_section(add_build(self.target_dir, "stax", "stax", "0x33200004"), name, value)
+                    self.assert_refused(LOCAL, message)
+                    self.assertFalse(self.out_dir.exists())
+
+        source_cases = {
+            "ref is not 1 to 255 printable ASCII characters": [{"ref": value} for value in ("", "main\nx", "café", "x" * 256)],
+            "commit is not empty or 40 lowercase hexadecimal characters": [
+                {"commit": value} for value in ("abc", "A" * 40, "0" * 41)
+            ],
+        }
+        for message, sources in source_cases.items():
+            for change in sources:
+                with self.subTest(change=change):
+                    self.setUp()
+                    add_build(self.target_dir, "stax", "stax", "0x33200004")
+                    self.assert_refused({**LOCAL, **change}, message)
+                    self.assertFalse(self.out_dir.exists())
+
+        self.setUp()
+        stax = add_build(self.target_dir, "stax", "stax", "0x33200004")
+        for name, value in (("app_version", "0.255.10"), ("api_level", "0"), ("sdk_version", "v27.3.1 (x)" + "1" * 53)):
+            self.set_section(stax, name, value)
+        manifest = self.bundle({"ref": "branch " + "x" * 248, "commit": "0" * 40, "official": False})
+        self.assertEqual((manifest["app_version"], manifest["apps"][0]["api_level"]), ("0.255.10", "0"))
 
     def test_stale_nano_x_build_does_not_block_the_bundle(self) -> None:
         add_build(self.target_dir, "stax", "stax", "0x33200004")

@@ -11,6 +11,11 @@ set -euo pipefail
 
 target="${1:?usage: run.sh <fuzz_parser|fuzz_der|fuzz_source> [seconds]}"
 seconds="${2:-60}"
+# libFuzzer takes 0 for "no limit".
+if ! [[ "${seconds}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "seconds must be a positive number, not '${seconds}'" >&2
+  exit 1
+fi
 toolchain="${FUZZ_TOOLCHAIN:-nightly}"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 work="${repo}/fuzz/work"

@@ -4,7 +4,8 @@ of docs/APDU.md and `Errors` in the test client. They must agree."""
 import re
 from pathlib import Path
 
-from application_client.gno_command_sender import Errors
+import pytest
+from application_client.gno_command_sender import Errors, split_message
 
 ROOT = Path(__file__).parent.parent.parent
 # Words of the SDK's `StatusWords` that `AppSW` takes its values from. The
@@ -38,6 +39,20 @@ def documented_words() -> dict[str, int]:
 
 def client_words() -> dict[str, int]:
     return {squash(error.name.removeprefix("SW_")): error.value for error in Errors}
+
+
+def test_split_message():
+    """Chunks reassemble to the payload; only an empty payload gives an empty
+    chunk, and a chunk size that is not positive is an error."""
+    payload = bytes(range(256)) * 3
+    for size in (1, 255, len(payload), len(payload) + 1):
+        chunks = split_message(payload, size)
+        assert b"".join(chunks) == payload
+        assert all(0 < len(chunk) <= size for chunk in chunks)
+    assert split_message(b"", 255) == [b""]
+    for size in (0, -1):
+        with pytest.raises(ValueError):
+            split_message(payload, size)
 
 
 def test_status_words_agree():

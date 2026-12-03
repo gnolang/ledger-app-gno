@@ -60,12 +60,37 @@ HEX_LINE = re.compile(rb"([0-9a-f]{2})+")
 SEGMENTS = re.compile(rb"(\x05\x06+\x07\x08)+")
 
 
+# What the manifest's other texts must look like. Both tools print them, so none may hold a control
+# character or a line break.
+FIELD_FORMS = {
+    "app_version": (re.compile(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){2}"), "three numbers from 0 to 255 joined by dots"),
+    "api_level": (re.compile(r"[0-9]{1,4}"), "1 to 4 decimal digits"),
+    "sdk_version": (re.compile(r"[\x20-\x7e]{1,64}"), "1 to 64 printable ASCII characters"),
+    "ref": (re.compile(r"[\x20-\x7e]{1,255}"), "1 to 255 printable ASCII characters"),
+    "commit": (re.compile(r"([0-9a-f]{40})?"), "empty or 40 lowercase hexadecimal characters"),
+    "device": (re.compile(r"[a-z0-9_]{1,32}"), "1 to 32 lowercase letters, digits or underscores"),
+    "target_id": (re.compile(r"(0x)?[0-9a-f]{8}"), "8 lowercase hexadecimal digits, with or without 0x"),
+}
+
+
+def check_field(name: str, value: object) -> None:
+    """Refuse a manifest text that does not have the form `FIELD_FORMS` gives its field."""
+    pattern, form = FIELD_FORMS[name]
+    well_formed = isinstance(value, str) and pattern.fullmatch(value) is not None
+    if well_formed and name == "app_version":
+        well_formed = all(int(number) <= 255 for number in str(value).split("."))
+    if not well_formed:
+        raise ValueError(f"{name} is not {form}")
+
+
 def check_target(device: str, target_id: str) -> int:
     """Return the numeric target ID, refusing a target that is not one of `SIDELOAD_TARGETS`, name and ID together."""
+    check_field("device", device)
     try:
-        numeric_id = int(target_id, 16)
-    except (TypeError, ValueError):
+        check_field("target_id", target_id)
+    except ValueError:
         raise ValueError(f"Invalid target ID {target_id!r} for {device}") from None
+    numeric_id = int(target_id, 16)
     if SIDELOAD_TARGETS.get(device) != numeric_id:
         supported = ", ".join(f"{name} ({value:#010x})" for name, value in SIDELOAD_TARGETS.items())
         raise ValueError(f"Unsupported target {device} ({target_id}). Supported targets: {supported}")

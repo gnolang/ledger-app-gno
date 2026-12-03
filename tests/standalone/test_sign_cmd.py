@@ -78,6 +78,8 @@ def test_sign_rejected(backend, scenario_navigator):
             scenario_navigator.review_reject()
     assert e.value.status == Errors.SW_DENY
     assert len(e.value.data) == 0
+    backend.wait_for_home_screen()
+    assert_session_closed(backend, b"")
 
 
 @pytest.mark.parametrize("name", PACKAGE_TXS)
@@ -161,11 +163,11 @@ def test_sign_setting_is_read_when_the_payload_ends(device, backend, navigator, 
     assert_session_closed(backend, b"")
 
 
-def test_sign_setting_turned_on_before_the_payload_ends(device, backend, navigator, scenario_navigator):
+@pytest.mark.parametrize("name", ["addpkg", "create_session_run"])
+def test_sign_setting_turned_on_before_the_payload_ends(device, backend, navigator, scenario_navigator, name):
     """Nor does the setting have to be on when the payload starts: turned on
     after every byte was sent, the last chunk leads to the review and to
     gno's signature."""
-    name = "create_session_run"
     client = GnoCommandSender(backend)
     client.sign_tx_start(PATH)
     for chunk in split_message(sign_bytes(VECTORS, name), MAX_APDU_LEN):
@@ -173,7 +175,10 @@ def test_sign_setting_turned_on_before_the_payload_ends(device, backend, navigat
     toggle_package_transactions(device, backend, navigator)
     try:
         with backend.exchange_async(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=b""):
-            scenario_navigator.review_approve(do_comparison=False)
+            if name in PACKAGE_TXS:
+                scenario_navigator.review_approve_with_warning(do_comparison=False)
+            else:
+                scenario_navigator.review_approve(do_comparison=False)
         assert_signed(name, unpack_sign_tx_response(backend.last_async_response.data))
     finally:
         toggle_package_transactions(device, backend, navigator)
@@ -185,6 +190,39 @@ def test_sign_package_rejected_at_warning(backend, packages_enabled, scenario_na
         with client.sign_tx(PATH, sign_bytes(VECTORS, "addpkg")):
             scenario_navigator.review_reject_with_warning()
     assert e.value.status == Errors.SW_DENY
+    assert len(e.value.data) == 0
+    backend.wait_for_home_screen()
+    assert_session_closed(backend, b"")
+
+
+def test_sign_wrong_signer_in_a_later_message(backend):
+    """Every message is signed by the device's account: a second message
+    from another address is refused, and the session closed."""
+    doc = sign_bytes(VECTORS, "two_msgs")
+    other = VECTORS["accounts"][0]["address"].encode()
+    own = b'"from_address":"' + VECTORS["address"].encode() + b'"'
+    assert doc.count(own) == 2
+    first = doc.index(own) + len(own)
+    payload = doc[:first] + doc[first:].replace(own, b'"from_address":"' + other + b'"')
+    client = GnoCommandSender(backend)
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.sign_tx_no_ui(PATH, payload)
+    assert e.value.status == Errors.SW_TX_WRONG_SIGNER
+    assert_session_closed(backend, b"")
+
+
+def test_sign_impossible_text_is_refused_where_it_arrives(backend):
+    """A chunk that ends inside a memo on bytes no valid text starts with is
+    refused itself, not acknowledged until the memo closes."""
+    doc = sign_bytes(VECTORS, "send_memo")
+    memo = doc.index(b'"memo":"') + len(b'"memo":"')
+    for impossible in (b"\xe0\x80", b"\\uf"):
+        client = GnoCommandSender(backend)
+        client.sign_tx_start(PATH)
+        with pytest.raises(ExceptionRAPDU) as e:
+            backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=doc[:memo] + impossible)
+        assert e.value.status == Errors.SW_TX_PARSING_FAIL
+        assert_session_closed(backend, b"")
 
 
 def test_sign_wrong_signer(backend):

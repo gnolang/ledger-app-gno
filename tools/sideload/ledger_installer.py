@@ -25,6 +25,7 @@ from apdu_script import (
     MAX_MANIFEST_SIZE,
     MAX_SCRIPT_SIZE,
     ScriptError,
+    check_field,
     check_target,
     parse_install_script,
     read_at_most,
@@ -90,7 +91,7 @@ class Source:
     official: bool
 
     def describe(self) -> str:
-        return f"{self.ref} @ {self.commit[:12]}" if self.commit else self.ref
+        return f"{self.ref} @ {self.commit or 'unknown commit'}"
 
 
 @dataclass(frozen=True)
@@ -124,10 +125,10 @@ def load_bundle(bundle_dir: Path) -> Bundle:
         for field in fields:
             require(isinstance(holder.get(field), str), f"{what} has no text field {field!r}")
 
-    if not manifest_path.is_file():
-        raise InstallerError(f"No app bundle found ({manifest_path} is missing).")
     try:
         manifest = json.loads(read_regular_file(manifest_path, MAX_MANIFEST_SIZE))
+    except FileNotFoundError:
+        raise InstallerError(f"No app bundle found: {manifest_path} does not exist.") from None
     # Deeply nested JSON exhausts the decoder's recursion.
     except (OSError, ValueError, RecursionError) as e:
         raise InstallerError(f"Cannot read the bundle manifest {manifest_path} ({e}).") from e
@@ -146,11 +147,19 @@ def load_bundle(bundle_dir: Path) -> Bundle:
     require(isinstance(source.get("official"), bool), "its source has no boolean field 'official'")
     entries = manifest.get("apps")
     require(isinstance(entries, list), "it has no list 'apps'")
+    try:
+        check_field("app_version", manifest["app_version"])
+        check_field("ref", source["ref"])
+        check_field("commit", source["commit"])
+    except ValueError as e:
+        raise InstallerError(f"Invalid bundle manifest {manifest_path}: {e}.") from e
 
     apps: list[AppEntry] = []
     for entry in entries:
         require_strings(entry, "a device entry", ENTRY_FIELDS)
         try:
+            check_field("api_level", entry["api_level"])
+            check_field("sdk_version", entry["sdk_version"])
             target_id = check_target(entry["device"], entry["target_id"])
         except ValueError as e:
             raise InstallerError(f"Invalid bundle manifest {manifest_path}: {e}.") from e

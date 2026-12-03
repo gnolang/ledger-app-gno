@@ -178,7 +178,8 @@ binaries and load the app without git, Docker or Python, on the same four device
   files the tests ran: each build pulls the builder image and the latest `ledger_device_sdk`
   again, so either can differ between the two. Before pushing a tag, check that it equals the
   `version` of `Cargo.toml` at that commit: the release workflow publishes nothing otherwise,
-  and rerunning it does not help.
+  and rerunning it does not help. It also refuses to publish while a branch has the same name as
+  the tag, since Ledger's release workflow would build that branch.
 - The version has three numbers from 0 to 255, as `GET_VERSION` reports one byte for each.
 
 ## Continuous Integration

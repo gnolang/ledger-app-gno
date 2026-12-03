@@ -154,7 +154,9 @@ has stopped: it starts again at step 1.
 
 The app also exits if the device's own hashing fails, which the app cannot go
 on from. The SDK's panic handler then tries to answer `0xE000` before exiting:
-a host that receives it reopens the app and starts again at step 1. A failed
+a host that receives it for one of the app's commands reopens the app and
+starts again at step 1. (The BOLOS request `B0 01` can answer `0xE000` too,
+when the system reports an over-long name or version; the app then goes on.) A failed
 key derivation is different: it returns `KEY_DERIVE_FAIL`, and the app stays
 open.
 
@@ -173,7 +175,7 @@ is complete. That is sometimes later than the bytes at fault, so the status is
 that of the first check to fail, not of the first invalid byte:
 
 - JSON syntax and string escaping are checked byte by byte, a key's bytes
-  included: a key holds printable ASCII other than `\`, `<`, `>` and `&`, at
+  included: a key holds printable ASCII other than `"`, `\`, `<`, `>` and `&`, at
   most 32 bytes of it, and any other byte, or a 33rd, is refused at once.
   That a key is known and in order is checked when it closes.
 - A string value's length is checked as its bytes arrive: the chunk that
@@ -328,8 +330,9 @@ the keys `files`, `name`, `path` and optionally `type`, which is then an object,
 in those objects a repeated key is refused, and in the strings it reads there
 (types, package names and paths, file names and bodies) an unpaired surrogate
 escape, which a JSON reader would otherwise replace. The whole input must be
-valid UTF-8. The rest of the document (fee, memo, other fields of a message)
-is not examined. A
+valid UTF-8 and JSON that Go's decoder takes, nested no deeper than its limit
+of 10,000. Beyond that, the rest of the document (fee, memo, other fields of
+a message) is not examined. A
 path that is empty, or holds a double quote, a backslash or anything but
 printable ASCII, is printed as a quoted string.
 

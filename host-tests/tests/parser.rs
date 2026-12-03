@@ -807,12 +807,32 @@ fn text_that_cannot_become_valid_is_refused_where_it_goes_wrong() {
     let v = vectors();
     let doc = case(&v, "send_memo");
     let memo = doc.find("\"memo\":\"").unwrap() + "\"memo\":\"".len();
+    let rest = &doc[memo + "thanks".len()..];
+    // The index of the first byte refused, None when all are taken. A
+    // refusal is of the encoding, and what is taken ends up in the review.
     let fed = |bytes: &[u8]| {
         let mut p = Parser::<HostHashes>::new(signer(&v.address));
         p.feed(&doc.as_bytes()[..memo]).unwrap();
-        bytes.iter().position(|b| p.feed(&[*b]).is_err())
+        for (at, b) in bytes.iter().enumerate() {
+            if let Err(e) = p.feed(&[*b]) {
+                assert_eq!(e, Error::InvalidEncoding, "{bytes:x?}");
+                return Some(at);
+            }
+        }
+        p.feed(rest.as_bytes()).unwrap();
+        let review = p.finish().unwrap();
+        let shown = &review
+            .fields
+            .iter()
+            .find(|f| f.name == "Memo")
+            .unwrap()
+            .value;
+        let decoded: Value = serde_json::from_slice(&[b"\"", bytes, b"\""].concat()).unwrap();
+        let mut expected = String::new();
+        encoding::push_display(&mut expected, decoded.as_str().unwrap().as_bytes());
+        assert_eq!(*shown, expected, "{bytes:x?}");
+        None
     };
-    // The index of the first byte refused, None when all are taken.
     for (bytes, refused) in [
         // Valid characters, split anywhere.
         (&b"\xc3\xa9"[..], None),
@@ -892,6 +912,26 @@ fn spaces_a_screen_would_not_show_are_escaped() {
     assert_eq!(arg("Arg 1"), "\\x20");
     assert_eq!(arg("Arg 2"), "\\x20\\x20");
     assert_eq!(arg("Arg 3"), "a \\x20b\\x20");
+}
+
+#[test]
+fn every_message_is_signed_by_the_device_account() {
+    // A second message from another address is refused, like a first.
+    let v = vectors();
+    let doc = case(&v, "two_msgs");
+    let own = format!("\"from_address\":\"{}\"", v.address);
+    assert_eq!(doc.matches(&own).count(), 2);
+    let other = "\"from_address\":\"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5\"";
+    let second = doc.rfind(&own).unwrap();
+    let changed = format!("{}{}{}", &doc[..second], other, &doc[second + own.len()..]);
+    assert_eq!(
+        parse(&v.address, &changed).err(),
+        Some(Error::SignerMismatch)
+    );
+    assert_eq!(
+        parse(&v.address, &doc.replacen(&own, other, 1)).err(),
+        Some(Error::SignerMismatch)
+    );
 }
 
 #[test]

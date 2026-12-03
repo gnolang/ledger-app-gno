@@ -80,6 +80,10 @@ def test_sign_data_rejected(backend, scenario_navigator):
             scenario_navigator.review_reject(test_name="test_sign_data_rejected")
     assert e.value.status == Errors.SW_DENY
     assert len(e.value.data) == 0
+    backend.wait_for_home_screen()
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=b"")
+    assert e.value.status == Errors.SW_TX_NO_SESSION
 
 
 def test_sign_data_wrong_signer(backend):

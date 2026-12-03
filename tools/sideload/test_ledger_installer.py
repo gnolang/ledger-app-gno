@@ -450,6 +450,118 @@ class InstallTest(unittest.TestCase):
         self.assertIn(f"Cannot read the bundle manifest {self.script_path.parent / 'manifest.json'}", stderr)
         connect.assert_not_called()
 
+    def run_cli(self, manifest: dict[str, Any], *options: str, answer: str = "n") -> tuple[int, str, list[str]]:
+        """Run the entry point without `--yes`; return its status, its standard output and the prompts it showed."""
+        bundle_dir = self.script_path.parent
+        (bundle_dir / "manifest.json").write_text(json.dumps(manifest))
+        prompts: list[str] = []
+
+        def answer_prompt(prompt: str = "") -> str:
+            prompts.append(prompt)
+            return answer
+
+        with (
+            mock.patch.object(sys, "argv", ["installer", "--bundle", str(bundle_dir), *options]),
+            mock.patch("builtins.input", answer_prompt),
+            contextlib.redirect_stdout(io.StringIO()) as stdout,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            status = ledger_installer.main()
+        return status, stdout.getvalue(), prompts
+
+    def test_list_and_prompt_show_the_manifest_texts_as_they_are(self) -> None:
+        manifest = self.manifest(api_level="27", sdk_version="v27.3.1")
+        manifest["source"] = {"ref": "branch main", "commit": "0123456789abcdef" * 2 + "01234567", "official": False}
+        app_hash = manifest["apps"][0]["app_hash"]
+
+        status, stdout, prompts = self.run_cli(manifest, "--list")
+        self.assertEqual((status, prompts), (0, []))
+        self.assertEqual(
+            stdout,
+            "Gno.land 1.0.0 (development build, built from branch main @ 0123456789abcdef0123456789abcdef01234567)\n"
+            f"  Stax         api_level=27 sdk=v27.3.1 hash={app_hash}\n",
+        )
+
+        status, stdout, prompts = self.run_cli(manifest)
+        self.assertEqual((status, prompts), (1, ["Do you want to install Gno.land 1.0.0? [y/N] "]))
+        self.assertIn("\n=== Gno.land 1.0.0 installer ===\n", stdout)
+        self.assertIn("\nBuilt from: branch main @ 0123456789abcdef0123456789abcdef01234567\n", stdout)
+
+        manifest["source"]["commit"] = ""
+        status, stdout, prompts = self.run_cli(manifest, "--list")
+        self.assertEqual(stdout.splitlines()[0], "Gno.land 1.0.0 (development build, built from branch main @ unknown commit)")
+        self.assertEqual(self.run_cli(manifest, "--uninstall")[2], ["Do you want to remove Gno.land 1.0.0? [y/N] "])
+        self.assertEqual(self.dongle.sent, [])
+
+    def test_manifest_text_that_could_alter_the_display_is_refused(self) -> None:
+        fake_row = "\n  Flex         api_level=27 sdk=v27.3.1 hash=" + "0" * 64
+        hostile: dict[str, list[tuple[str, Any]]] = {
+            "app_version is not three numbers": [
+                ("top", {"app_version": "1.0.0" + fake_row}),
+                ("top", {"app_version": "1.0.0\r"}),
+            ],
+            "ref is not 1 to 255 printable ASCII": [
+                ("source", {"ref": "main" + fake_row}),
+                ("source", {"ref": "main\x1b[1A\x1b[2K"}),
+            ],
+            "commit is not empty or 40 lowercase": [("source", {"commit": "abc\n"}), ("source", {"commit": "ABC"})],
+            "api_level is not 1 to 4 decimal digits": [
+                ("entry", {"api_level": "27" + fake_row}),
+                ("entry", {"api_level": "27 "}),
+            ],
+            "sdk_version is not 1 to 64 printable ASCII": [
+                ("entry", {"sdk_version": "v1\x08\x08"}),
+                ("entry", {"sdk_version": "v1\u202e"}),
+            ],
+            "Invalid target ID": [("entry", {"target_id": "0x33200004\n"}), ("entry", {"target_id": " 0x33200004"})],
+            "device is not 1 to 32 lowercase letters": [("entry", {"device": "stax\x1b[2K"}), ("entry", {"device": "stax\n"})],
+        }
+        connect = mock.Mock()
+        for message, cases in hostile.items():
+            for where, change in cases:
+                manifest = self.manifest(**(change if where == "entry" else {}))
+                if where == "top":
+                    manifest.update(change)
+                if where == "source":
+                    manifest["source"].update(change)
+                for options in (("--list",), (), ("--uninstall",)):
+                    with self.subTest(change=change, options=options), mock.patch.object(ledger_installer, "connect", connect):
+                        status, stdout, prompts = self.run_cli(manifest, *options)
+                        self.assertEqual((status, stdout, prompts), (1, "", []))
+                        connect.assert_not_called()
+                status, stderr = self.run_main(manifest, "--list")
+                self.assertIn(message, stderr)
+                self.assertEqual(len(stderr.strip().splitlines()), 1)
+                self.assertTrue(stderr.isprintable() or stderr.replace("\n", "").isprintable())
+
+    def test_missing_or_unreachable_manifest_is_reported_as_an_error(self) -> None:
+        bundle_dir = self.script_path.parent
+        manifest_path = bundle_dir / "manifest.json"
+        connect = mock.Mock()
+        argv = ["installer", "--bundle", str(bundle_dir), "--yes"]
+
+        def run() -> tuple[int, str]:
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(ledger_installer, "connect", connect),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                return ledger_installer.main(), stderr.getvalue()
+
+        self.assertEqual(run(), (1, f"\nError: No app bundle found: {manifest_path} does not exist.\n"))
+
+        manifest_path.write_text(json.dumps(self.manifest()))
+        bundle_dir.chmod(0)
+        self.addCleanup(bundle_dir.chmod, 0o700)
+        if os.access(manifest_path, os.R_OK):
+            self.skipTest("this user can read a file in a directory without permissions")
+        status, stderr = run()
+        self.assertEqual(status, 1)
+        self.assertIn(f"Cannot read the bundle manifest {manifest_path}", stderr)
+        self.assertIn("Permission", stderr)
+        connect.assert_not_called()
+
     def test_complete_bundle_installs_through_the_entry_point(self) -> None:
         status, stderr = self.run_main(self.manifest())
         self.assertEqual((status, stderr), (0, ""))

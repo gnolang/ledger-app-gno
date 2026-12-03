@@ -2,11 +2,14 @@ use core::ffi::CStr;
 use ledger_device_sdk::nvm::*;
 
 /// Index of the switch allowing transactions that carry source code
-/// (`m_addpkg`, `m_run`), which cannot be reviewed on the device. NVM starts
-/// zeroed, so it is off until the user turns it on.
+/// (`m_addpkg`, `m_run`), which cannot be reviewed on the device, and
+/// sessions that may run scripts. NVM starts zeroed, so it is off until the
+/// user turns it on.
 pub const SETTING_PACKAGE_TX: usize = 0;
 
-pub const SETTINGS_STRINGS: [[&CStr; 2]; 1] = [[c"Packages", c"Allow deploying and running code"]];
+// Each text fits one line of a Nano screen: a longer one changes the page
+// the switch is on.
+pub const SETTINGS_STRINGS: [[&CStr; 2]; 1] = [[c"Packages", c"Allow code and script sessions"]];
 
 const SETTINGS_SIZE: usize = 10;
 // Places the settings in NVM and not in RAM.

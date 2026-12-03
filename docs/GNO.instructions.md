@@ -77,7 +77,8 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
   Everything else is raw, valid UTF-8 (gno refuses to build a payload over invalid bytes). Any
   other spelling of the same text can never verify, so the device rejects it: a memo with a raw
   ampersand returns `TX_PARSING_FAIL`. The `memo_escapes` vector holds every class.
-- Each message carries its amino type URL in `"@type"`. Coins inside messages are tm2 coin
+- Each transaction message carries its amino type URL in `"@type"` (a sign-data document's one
+  message has `"type"`, see "Off-chain proofs"). Coins inside messages are tm2 coin
   strings, e.g. `"1000000ugnot"`, not objects. Public keys are amino `Any` objects,
   e.g. `{"@type":"/tm.PubKeySecp256k1","value":"<base64>"}`.
 - Because keys are sorted, `sequence` is the last top-level field and, inside a package message,
@@ -275,7 +276,8 @@ works like this:
      when the package closes. For an `m_run` the chain then writes its own `gnomod.toml`, with
      the assigned path, adding it or replacing the one submitted: the fingerprint covers the
      files as submitted. Names are in strictly ascending byte order, and no two differ by case alone.
-     To check the latter in bounded memory the device remembers at most 16 names that hold an
+     To check the latter in bounded memory the device remembers, by 8 bytes of a hash each (two
+     names that happened to share them would be refused, where gno compares the names), at most 16 names that hold an
      uppercase letter, and refuses a package with more.
    - At least one file is one the chain executes: a `.gno` file other than `*_test.gno` and
      `*_filetest.gno`. An `m_run` package holds no test file at all.
@@ -348,7 +350,9 @@ works like this:
    starts zeroed, so the setting is off until the user enables it. When it is on, a transaction
    that holds a package message is reviewed, whole, through the SDK's blind-signing flow
    (`NbglReview::blind`), which warns first; any other transaction is reviewed in clear.
-   Settings titles must stay short: a title wider than the Nano screen renders an empty page.
+   The setting's title and its description, "Allow code and script sessions", must each fit one
+   line of a Nano screen: a wider title renders an empty page, and a wider description moves
+   the switch.
 8. **Host verification.** A fingerprint is only useful if the user can compare it with one
    computed somewhere the attacker doesn't control. `tools/fingerprint` prints it from the
    transaction file gnokey writes, or from the sign bytes:
@@ -557,7 +561,7 @@ default).
 
 ### Send
 
-`/bank.MsgSend`: after the title page, the sequence and the signing account, then recipient, amount in GNOT, fee, gas and chain ID. The sequence and the signer are the first two fields of every transaction review.
+`/bank.MsgSend`: after the title page, the sequence and the signing account, then the type ("Send"), recipient, amount in GNOT, fee, gas and chain ID. The sequence and the signer are the first two fields of every transaction review.
 
 <p><img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00000.png" width="96" alt="test_sign_clear_send 0"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00001.png" width="96" alt="test_sign_clear_send 1"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00002.png" width="96" alt="test_sign_clear_send 2"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00003.png" width="96" alt="test_sign_clear_send 3"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00004.png" width="96" alt="test_sign_clear_send 4"> <img src="../tests/standalone/snapshots/stax/test_sign_clear_send/00005.png" width="96" alt="test_sign_clear_send 5"></p>
 

@@ -58,6 +58,8 @@ class Errors(IntEnum):
 def split_message(message: bytes, max_size: int) -> list[bytes]:
     """Splits a payload into chunks. An empty payload is one empty chunk, so
     that a session opened for it is always closed by a last chunk."""
+    if max_size <= 0:
+        raise ValueError(f"chunk size {max_size} is not positive")
     return [message[x : x + max_size] for x in range(0, len(message), max_size)] or [b""]
 
 
