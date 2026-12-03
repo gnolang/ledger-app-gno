@@ -1077,6 +1077,7 @@ fn the_message_and_field_limits_stand_alone() {
     const FIXED: usize = 5;
     const PER_CALL: usize = 5;
 
+    assert_eq!((MAX_MESSAGES, MAX_REVIEW_FIELDS), (8, 58));
     let r = calls(&v, MAX_MESSAGES, 1).unwrap();
     assert_eq!(r.fields.len(), FIXED + MAX_MESSAGES * (PER_CALL + 1));
     assert!(cost(&r) < MAX_REVIEW_BYTES / 2);
@@ -1135,8 +1136,9 @@ fn a_proof_is_charged_for_what_it_shows() {
 fn a_transaction_is_charged_for_what_it_shows() {
     let v = vectors();
     // The widest memo, then arguments sized to land exactly on the budget.
+    assert_eq!((MAX_REVIEW_BYTES, MAX_VALUE_LEN), (3072, 512));
     let memo = "é".repeat(MAX_VALUE_LEN / 2);
-    let with = |args: &[String]| {
+    let doc_of = |args: &[String]| {
         let list: Vec<String> = args.iter().map(|a| format!(r#""{a}""#)).collect();
         let doc = case(&v, "call")
             .replacen(r#""memo":"""#, &format!(r#""memo":"{memo}""#), 1)
@@ -1145,8 +1147,10 @@ fn a_transaction_is_charged_for_what_it_shows() {
                 &format!(r#""args":[{}]"#, list.join(",")),
                 1,
             );
-        parse(&v.address, &doc)
+        assert!(doc.ends_with(r#""sequence":"3"}"#));
+        doc
     };
+    let with = |args: &[String]| parse(&v.address, &doc_of(args));
     let first = "a".repeat(MAX_VALUE_LEN);
     let base = cost(&with(&[first.clone(), "a".to_string()]).unwrap());
     let room = MAX_REVIEW_BYTES - base;
@@ -1156,9 +1160,60 @@ fn a_transaction_is_charged_for_what_it_shows() {
     assert_eq!(cost(&r), MAX_REVIEW_BYTES);
     assert_eq!(r.fields[0].name, "Sequence");
     assert_eq!(
-        with(&[first, "a".repeat(2 + room)]).err(),
+        with(&[first.clone(), "a".repeat(2 + room)]).err(),
         Some(Error::ReviewTooLarge)
     );
+
+    // The sequence's bytes are counted when it closes, the signer's only
+    // when the payload ends. An argument longer by the signer's cost still
+    // lets the sequence in, and is refused at the end; one byte more is
+    // refused at the quote that closes the sequence.
+    let signer_cost = "Signer".len() + v.address.len() + 2;
+    let stage = |extra: usize| {
+        let doc = doc_of(&[first.clone(), "a".repeat(1 + room + extra)]);
+        let closes = doc.len() - 1;
+        let signer: [u8; encoding::ADDRESS_LEN] = v.address.as_bytes().try_into().unwrap();
+        let mut p = Parser::<HostHashes>::new(signer);
+        p.feed(&doc.as_bytes()[..closes - 1]).unwrap();
+        let at_quote = p.feed(&doc.as_bytes()[closes - 1..closes]);
+        let at_brace = at_quote.and_then(|()| p.feed(b"}"));
+        let at_end = at_brace.and_then(|()| p.finish().map(drop));
+        (at_quote, at_brace, at_end)
+    };
+    let over = Err(Error::ReviewTooLarge);
+    assert_eq!(stage(0), (Ok(()), Ok(()), Ok(())));
+    assert_eq!(stage(signer_cost), (Ok(()), Ok(()), over));
+    assert_eq!(stage(signer_cost + 1), (over, over, over));
+}
+
+#[test]
+fn every_message_names_the_device_account_as_its_signer() {
+    let v = vectors();
+    let other = "g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5";
+    for (name, field) in [
+        ("send", "from_address"),
+        ("call", "caller"),
+        ("addpkg", "creator"),
+        ("run", "caller"),
+        ("enable_pkg", "approver"),
+        ("reject_pkg", "sender"),
+        ("create_session", "creator"),
+        ("revoke_session", "creator"),
+        ("revoke_all_sessions", "creator"),
+        ("sign_data", "signer"),
+    ] {
+        let own = format!(r#","{field}":"{}""#, v.address);
+        assert_eq!(
+            changed(&v, name, &own, "").err(),
+            Some(Error::MissingKey),
+            "{name}"
+        );
+        assert_eq!(
+            changed(&v, name, &own, &format!(r#","{field}":"{other}""#)).err(),
+            Some(Error::SignerMismatch),
+            "{name}"
+        );
+    }
 }
 
 /// The vector `name` with the send vector's message after its own.
@@ -1291,6 +1346,7 @@ fn a_package_hash_and_a_session_key_have_their_exact_form() {
         &hash[..63],
         &format!("{hash}0")[..],
         &hash.to_uppercase()[..],
+        &format!("g{}", &hash[1..])[..],
         "",
     ] {
         assert_eq!(
@@ -1317,6 +1373,19 @@ fn a_package_hash_and_a_session_key_have_their_exact_form() {
                 parse(&v.address, &doc).err(),
                 Some(Error::InvalidEncoding),
                 "{name} {prefix:#x}"
+            );
+        }
+        // Base64 with a character outside its alphabet, at the same length.
+        let good = base64(&[0x02; 33]);
+        for bad in ['!', '=', '-', '_'] {
+            let mut text: Vec<char> = good.chars().collect();
+            text[10] = bad;
+            let text: String = text.into_iter().collect();
+            let doc = format!(r#"{head}"@type":"/tm.PubKeySecp256k1","value":"{text}"{tail}"#);
+            assert_eq!(
+                parse(&v.address, &doc).err(),
+                Some(Error::InvalidEncoding),
+                "{name} {bad}"
             );
         }
         for prefix in [0x02u8, 0x03] {
@@ -1402,6 +1471,33 @@ fn the_fields_a_file_adds_are_counted_when_its_name_closes() {
     assert_eq!(fed(&doc_with(13, &[a])), Ok(()));
     assert_eq!(fed(&doc_with(13, &[a, a, a])), Ok(()));
     assert_eq!(fed(&doc_with(13, &[a, b])), Err(Error::ReviewTooLarge));
+    // What a second file repeats takes no field, and what it adds does: 12
+    // imports, an address and the first file make 57, and the second file 58.
+    let two = |second: &str| {
+        let first = doc_with(12, &[a]);
+        let at = first
+            .find(",{\"body\":\"\",\"name\":\"gnomod.toml\"}")
+            .unwrap();
+        let doc = format!(
+            "{},{{\"body\":\"package hello\\n{}\",\"name\":\"b.gno\"}}{}",
+            &first[..at],
+            second,
+            &first[at..]
+        );
+        let closes = doc.find("\"name\":\"b.gno\"").unwrap() + "\"name\":\"b.gno\"".len();
+        let signer: [u8; encoding::ADDRESS_LEN] = v.address.as_bytes().try_into().unwrap();
+        let mut p = Parser::<HostHashes>::new(signer);
+        p.feed(&doc.as_bytes()[..closes - 1]).unwrap();
+        p.feed(&doc.as_bytes()[closes - 1..closes])
+    };
+    assert_eq!(two(""), Ok(()));
+    assert_eq!(two("import \\\"i00\\\"\\n"), Ok(()));
+    assert_eq!(two(&format!("var _ = \\\"{a}\\\"\\n")), Ok(()));
+    assert_eq!(two("import \\\"zz\\\"\\n"), Err(Error::ReviewTooLarge));
+    assert_eq!(
+        two(&format!("var _ = \\\"{b}\\\"\\n")),
+        Err(Error::ReviewTooLarge)
+    );
     // One import fewer leaves a slot for the module file. With all 58
     // spoken for, the package's own name is one too many, at the quote that
     // closes it.

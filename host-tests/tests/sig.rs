@@ -100,6 +100,13 @@ fn rejects_anything_but_strict_der() {
         sequence.extend(body);
         reject(&sequence);
     }
+    // Either scalar under another tag than INTEGER.
+    for at in [2, 4 + good[3] as usize] {
+        assert_eq!(good[at], 0x02);
+        let mut other = good.clone();
+        other[at] = 0x04;
+        reject(&other);
+    }
     // An integer that declares more bytes than its sequence has left.
     reject(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x05, 0x01]);
     reject(&[0x30, 0x06, 0x02, 0x09, 0x01, 0x02, 0x01, 0x01]);

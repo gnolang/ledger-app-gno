@@ -536,6 +536,7 @@ fn spaces_in_the_text_are_counted_on_screen() {
 fn the_text_is_shown_whole_or_refused() {
     // Each text ends in characters found nowhere else in it, so a review that
     // lost or altered its tail would not match.
+    assert_eq!(MAX_VALUE_LEN, 512);
     let ascii = format!("{}<END", "a".repeat(MAX_VALUE_LEN - 4));
     let r = parse(&with_field("data", &ascii.replace('<', "\\u003c"))).unwrap();
     assert_eq!(r.fields.last().unwrap().name, "Message");

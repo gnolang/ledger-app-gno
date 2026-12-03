@@ -105,7 +105,9 @@ For a transaction the host puts these bytes in the transaction's signature
 together with the compressed public key of the signing path, which
 `GET_PUBLIC_KEY` returns: a transaction broadcast to a running chain is
 refused when its signature comes without its key, even for an account whose
-key is already on chain.
+key is already on chain. The signature is the account's own and not a
+session's: its `SessionAddr` is left out of the encoding, since gno refuses a
+transaction that writes the zero address there.
 
 #### When a session closes
 
@@ -127,8 +129,8 @@ What a host does after an answer other than `OK` depends on who answered:
   P2, and any other instruction close the session. The host starts again at
   step 1. The next two cases are answers the app did not give; where a status
   can come from either, the host tells them apart by what it sent:
-  `WRONG_APDU_LENGTH` for a well-formed chunk of 256 bytes or more is the
-  app's, and for a frame whose length byte disagrees with its data, the
+  `WRONG_APDU_LENGTH` for a well-formed chunk of 256 to 265 bytes is the
+  app's (a longer one is a chunk whose arrival the host cannot know, below), and for a frame whose length byte disagrees with its data, the
   SDK's.
 - **Nothing was processed.** `COMMAND_NOT_ACCEPTED` (`0x6901`) means nothing
   changed, whether the SDK answered or, during "Show address", the app: the
@@ -215,7 +217,14 @@ that of the first check to fail, not of the first invalid byte:
   there, in bytes and in fields: its entry in the list of files and the
   imports and addresses first found in it. A field that follows finds those
   already counted.
-- A list of files with no file in it is refused at its `]`.
+- A list that must hold something is refused with `TX_PARSING_FAIL` at its
+  `]` when it holds nothing: the messages, a package's files, a session's
+  allow-paths, and the arguments of a call, which are left out when there are
+  none.
+- A message is completed at its `}`, which can exceed a review limit there:
+  a script without `max_send` gains its "Max send" field, and a session
+  without a spend limit its "Spend limit" field, or with a limit and no
+  period, a warning and its "Spend period" field.
 - A package is checked when it closes: for a file to execute; in a
   deployment, for its `gnomod.toml`; and in a script without one, for the
   size of its `gno.mod`. What closing adds to the review is counted then: the
@@ -228,12 +237,15 @@ that of the first check to fail, not of the first invalid byte:
   session's allow-paths with `TX_PARSING_FAIL` when its string closes.
 - The document must be complete when the last chunk has been read. That
   chunk may be empty, after a chunk that ended the document.
-- The review is completed when the last chunk has been read, and can exceed
-  a limit only then: a transaction gains its sequence, its signer, its memo
-  if it has one, its fee, gas and chain ID, and with several messages their
-  "Message N" labels; a proof gains its chain ID and signer. A document sent
-  whole in a chunk that says more follows is therefore acknowledged, and the
-  empty last chunk can return `TX_TOO_LARGE`.
+- The review is completed when the last chunk has been read. The bytes of a
+  transaction's memo, fee, gas, chain ID and sequence, and of a proof's chain
+  ID, were counted when the quote that closes each arrived: a value that
+  takes the review over its byte limit is refused in the chunk that holds
+  that quote, not the one that holds its last character. What is counted only at the end: those
+  fields against the limit of 58, with the signer's; the signer's bytes; and
+  with several messages the longer "Message N" labels. A document sent whole
+  in a chunk that says more follows can therefore be acknowledged, and the
+  empty last chunk return `TX_TOO_LARGE`.
 
 The statuses:
 

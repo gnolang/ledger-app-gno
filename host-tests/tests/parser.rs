@@ -633,7 +633,7 @@ fn source_scanner_resists_evasion() {
     let untouched = vec![treasurer.to_string(), me.clone()];
     let listed =
         |text: &str| highlights(&v, &format!("package tipjar\\nvar x = \\\"{text}\\\"\\n")).1;
-    for glue in ["x5f", "137", "u005f", "U0000005f", "x41"] {
+    for glue in ["x5f", "137", "u005f", "U0000005f", "x41", "x31", "061"] {
         assert_eq!(listed(&format!("\\\\{glue}{found}")), untouched, "{glue}");
         assert_eq!(listed(&format!("{found}\\\\{glue}")), untouched, "{glue}");
     }
@@ -641,9 +641,27 @@ fn source_scanner_resists_evasion() {
         let addrs = listed(&format!("\\\\{first}{}", &found[1..]));
         assert_eq!(addrs[0], found, "{first}");
     }
+    assert_eq!(&found[..2], "g1");
+    for one in ["x31", "061", "u0031"] {
+        let addrs = listed(&format!("g\\\\{one}{}", &found[2..]));
+        assert_eq!(addrs[0], found, "{one}");
+    }
     // A code point beyond ASCII, or an escape cut short, ends the word.
-    for other in ["u00e9", "U0001f600", "xff", "377", "x4", "u00"] {
+    for other in [
+        "u00e9",
+        "U0001f600",
+        "u0141",
+        "U00000141",
+        "U00010041",
+        "xff",
+        "377",
+        "x4",
+        "u00",
+    ] {
         assert_eq!(listed(&format!("\\\\{other}{found}"))[0], found, "{other}");
+    }
+    for after in ["u0141", "U00000141"] {
+        assert_eq!(listed(&format!("{found}\\\\{after}"))[0], found, "{after}");
     }
     // Go drops a carriage return from a raw string, so it splits nothing.
     let (half, rest) = found.split_at(20);

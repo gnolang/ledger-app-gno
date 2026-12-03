@@ -98,7 +98,9 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
   verifiers reject high-S. Do not return DER.
 - The host puts the signature in the transaction with the signing path's compressed public key,
   which `GET_PUBLIC_KEY` returns. A transaction broadcast to a running chain is refused when its signature comes
-  without its key, even for an account whose key is on chain.
+  without its key, even for an account whose key is on chain. The signature is the account's
+  own, so its `SessionAddr` is left out: gno refuses a transaction that encodes the zero
+  address there.
 
 ## Messages
 
@@ -207,7 +209,9 @@ still be refused by the chain for those reasons.
 - `m_enable_pkg` alone has `pkg_hash` and `pkg_height`; in an `m_reject_pkg` they are unknown
   keys. `pkg_hash` is exactly 64 lowercase hex characters and is shown in full: it is the
   `PackageContentHash` the approver is vouching for. `pkg_height` is shown as the block of the submission. `0` pins none: gno then approves
-  whatever submission has the hash, so the device warns and shows "Any block (not pinned)".
+  whatever submission has the hash, so the device warns and shows "Any block (not pinned)". gno
+  compares the hash and the height for an approval delivered to a running chain, and neither
+  when it replays a past chain's history.
 
 ### Sessions
 
@@ -241,7 +245,7 @@ still be refused by the chain for those reasons.
   another existing account's.
 - **Spending.** `spend_limit`, when present, is a valid non-empty coin set. Absent, it is shown
   as "None (cannot spend your coins)": gno counts gas fees against the limit, so such a session cannot pay
-  a fee either. It also counts the storage deposits a call locks, and does not give the allowance back when a deposit is refunded. Before running a session's transaction gno checks the fee and the amounts its messages declare against what is left of the limit, a send to the account itself included, although such a send is not then deducted. The limit is on the account's own coins: a session allowed to call a realm can
+  a fee either. It also counts the storage deposits a call locks, and does not give the allowance back when a deposit is refunded. When a session is a transaction's first signer, gno first checks the fee and the amounts that signer's messages declare against what is left of the limit, a send to the account itself included. What is deducted is what then leaves the account, whichever signer the session is: a send to the account itself is not. The limit is on the account's own coins: a session allowed to call a realm can
   still make that realm pay out of the realm's coins. `spend_period`, when present, is from 1 to 2,592,000 seconds (30 days,
   `MaxSpendPeriod`). Absent with a limit, the limit is a lifetime one, shown as "Lifetime (never
   resets)". Absent without a limit, nothing is shown for it.
@@ -327,7 +331,7 @@ works like this:
    tell the scan ran.
 
    Highlights only catch an unadapted attack. An attacker who knows about them can assemble an
-   address at run time (concatenation, byte slices, `\x` escapes) or reach a realm through one
+   address at run time (concatenation, byte slices, arithmetic on its characters) or reach a realm through one
    that is already imported. The fingerprint stays the authoritative check, and the docs and
    the review must never present highlights as a substitute for it.
 6. **What signing authorizes.** Both messages make the chain run code with this account as its
