@@ -419,6 +419,9 @@ fn origin_is_written_as_a_browser_writes_it() {
         "https://[1::]",
         "https://[::2:0:0:1]",
         "https://[1:0:0:2::3]",
+        // Of two runs of zeros as long, the first is the one written `::`.
+        "https://[1::2:0:0:3:4]",
+        "https://[::1:0:0:0:2]",
         "https://[1:2:3:4:5:6:7:8]",
         "https://[1:0:3:4:5:6:7:8]",
         "https://[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]",
@@ -436,6 +439,8 @@ fn origin_is_written_as_a_browser_writes_it() {
         "//gno.land",
         "HTTPS://gno.land",
         "https://Gno.land",
+        "https://[1:0:0:2::3:4]",
+        "https://[0:0:0:1::2]",
         "https://gno.land/",
         "https://gno.land/r/demo",
         "https://gno.land?x=1",

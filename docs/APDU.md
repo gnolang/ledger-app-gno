@@ -16,7 +16,10 @@ bytes of data.
 | `0x06` | SIGN_TX | `0x00` first chunk, `0x01` next chunk | `0x80` more, `0x00` last | see below |
 
 Any other P1 or P2 returns `WRONG_P1P2`, any other INS `INS_NOT_SUPPORTED`, and
-any other CLA `CLA_NOT_SUPPORTED`. These are the app's answers. While the device
+any other CLA `CLA_NOT_SUPPORTED`. These are the app's answers. It looks at
+the CLA first, then the INS, then that instruction's P1 and P2, so `E0 FF`
+with any parameters is `INS_NOT_SUPPORTED`. A BOLOS command (CLA `0xB0`) is answered by the SDK and
+never gets `CLA_NOT_SUPPORTED`. While the device
 is locked, or another command waits for its reply, the SDK answers first; during
 "Show address" the app answers `0x6901` before it looks at the instruction (see
 "Busy").
@@ -68,7 +71,9 @@ The host sends the signature payload after a path chunk. The payload is one of:
 The device tells them apart by the payload itself, so both use the same chunks:
 
 1. `P1 = 0x00, P2 = 0x80`: the derivation path. Opens a session and discards
-   any earlier one. `P2 = 0x00` is refused with `WRONG_P1P2`, since a payload
+   any earlier one. The key is derived here, to know the signer's address,
+   and again after the user approves, to sign: either derivation can meet the
+   system refusal that "When a session closes" describes. `P2 = 0x00` is refused with `WRONG_P1P2`, since a payload
    must follow. Returns no data.
 2. `P1 = 0x01, P2 = 0x80`: a payload chunk of 0 to 255 bytes. Repeat as needed.
    Returns no data. An empty chunk is the four header bytes alone or followed
@@ -194,6 +199,13 @@ well-formed payload chunk (`P1 = 0x01`, `P2 = 0x00` or `0x80`) that reaches
 the app without an open session returns `TX_NO_SESSION` before anything about
 its data is looked at, its length included. Another P2 returns `WRONG_P1P2` first.
 
+Each check runs as soon as what it needs has arrived: a value's when the
+quote that closes it arrives, a rule about two fields when the later one
+closes, an object's when its `}` arrives. The list below names the points a
+host is most likely to meet and is not a complete table of them. A host
+relies on the status it receives, never on the chunk in which it comes: any
+refusal closes the session, whichever chunk brought it.
+
 The payload is checked as it arrives, and each check runs when what it needs
 is complete. That is sometimes later than the bytes at fault, so the status is
 that of the first check to fail, not of the first invalid byte:
@@ -202,10 +214,11 @@ that of the first check to fail, not of the first invalid byte:
   included: a key holds printable ASCII other than `"`, `\`, `<`, `>` and `&`, at
   most 32 bytes of it, and any other byte, or a 33rd, is refused at once.
   That a key is known and in order is checked when it closes. A required key
-  that is missing is refused with `TX_PARSING_FAIL` when the next key of its
-  object closes, or at the object's `}` if it was the last: a message without
-  its signer field is refused so, where one that names another account
-  returns `TX_WRONG_SIGNER` when that address closes.
+  that is missing is refused with `TX_PARSING_FAIL`: when a later key of its
+  object closes, for any required key that one skips, and at the object's
+  `}`, for any still outstanding. A message without its signer field is
+  refused so, where one whose signer field is not the device's address
+  returns `TX_WRONG_SIGNER` when that string closes.
 - A string value's length is checked as its bytes arrive: the chunk that
   holds the 513th decoded byte of a memo, or the 257th of a file name, is
   refused, wherever the value ends. Its content is checked when it closes.
@@ -235,6 +248,9 @@ that of the first check to fail, not of the first invalid byte:
   a script without `max_send` gains its "Max send" field, and a session
   without a spend limit its "Spend limit" field, or with a limit and no
   period, a warning and its "Spend period" field.
+- A deployment's path is checked against its package's name when the path
+  closes, and the `send` of a deployment to a pure package when `send`
+  closes, after the package.
 - A package is checked when it closes: for a file to execute; in a
   deployment, for its `gnomod.toml`; and in a script without one, for the
   size of its `gno.mod`. What closing adds to the review is counted then: the
@@ -252,7 +268,8 @@ that of the first check to fail, not of the first invalid byte:
   with `TX_PARSING_FAIL` in the chunk that brings it.
 - The review is completed when the last chunk has been read. The bytes of a
   transaction's memo, fee, gas, chain ID and sequence, and of a proof's chain
-  ID, were counted when the quote that closes each arrived: a value that
+  ID, were counted when the quote that closes each arrived (for the fee, the
+  quote that closes its denomination): a value that
   takes the review over its byte limit is refused in the chunk that holds
   that quote, not the one that holds its last character. The gas is counted
   for either kind of document when it closes, and a proof gets its 12 bytes
@@ -438,7 +455,7 @@ the fingerprint. `docs/GNO.instructions.md` defines them.
 | `0xB009` | KEY_DERIVE_FAIL | The public key could not be computed from the derived key |
 | `0xB00B` | INVALID_PATH | The path is outside `m/44'/118'/a'/0/i` |
 | `0xB00C` | TX_NO_SESSION | A payload chunk arrived without an open session |
-| `0xB00D` | TX_WRONG_SIGNER | A message, or a sign-data document, is signed by an address other than the device's |
+| `0xB00D` | TX_WRONG_SIGNER | The signer field of a message, or of a sign-data document, is not, byte for byte, the address at the path as gno writes it |
 | `0xB00E` | TX_TOO_LARGE | A value or the review exceeds device limits |
 | `0xB00F` | PACKAGE_TX_DISABLED | The Packages setting is off and the payload holds an `m_addpkg` or `m_run` message, or an `m_create_session` message that allows `vm/run` or `*` |
 

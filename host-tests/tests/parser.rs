@@ -282,6 +282,94 @@ fn a_signed_address_has_the_checksum_gno_writes() {
         .err(),
         Some(Error::SignerMismatch)
     );
+    // The prefix is `g1`, both characters.
+    for prefix in ["g0", "a1", "G1"] {
+        let other = format!("{prefix}{}", &to[2..]);
+        assert_eq!(
+            parse(&v.address, &doc.replacen(to, &other, 1)).err(),
+            Some(Error::InvalidAddress),
+            "{prefix}"
+        );
+    }
+}
+
+#[test]
+fn highlights_are_cut_across_files_as_within_one() {
+    let v = vectors();
+    // `tipjar.gno`, read after `render.gno`, imports three paths and names
+    // two addresses, the signer's last.
+    let theirs = ["chain/banker", "chain/runtime", "gno.land/p/nt/ufmt/v0"];
+    let treasurer = "g1jvelajgq7ue8ns4zjj32xvxwkazww89rf6cwuc";
+    let me = format!("{} (you)", v.address);
+    let warned =
+        |f: &[(String, String)], text: &str| f.iter().any(|(n, val)| n == "Warning" && val == text);
+    let render = |imports: &[String], addresses: &[String]| {
+        let mut body = String::from("package tipjar\\n");
+        for path in imports {
+            body += &format!("import \\\"{path}\\\"\\n");
+        }
+        for address in addresses {
+            body += &format!("var _ = \\\"{address}\\\"\\n");
+        }
+        let f = package_fields(&v.address, &with_render_body(&v, &body));
+        let of = |name: &str| -> Vec<String> {
+            f.iter()
+                .filter(|(n, _)| n == name)
+                .map(|(_, val)| val.clone())
+                .collect()
+        };
+        (
+            of("Import"),
+            warned(&f, "Over 16 imports, not all shown"),
+            of("Address in code"),
+            warned(&f, "Over 8 addresses in code, not all shown"),
+        )
+    };
+    let own: Vec<String> = (1..=14).map(|i| format!("i{i:02}")).collect();
+    let made: Vec<String> = (1..=7u8)
+        .map(|i| String::from_utf8(encoding::encode_address(&[i; 20]).to_vec()).unwrap())
+        .collect();
+
+    // Thirteen imports and six addresses leave room for the second file's.
+    let (imports, more_imports, addresses, more_addresses) = render(&own[..13], &made[..6]);
+    assert_eq!(
+        imports,
+        [&own[..13], &theirs.map(String::from)[..]].concat()
+    );
+    assert_eq!(
+        addresses,
+        [&made[..6], &[treasurer.to_string(), me.clone()][..]].concat()
+    );
+    assert!(!more_imports && !more_addresses);
+
+    // One more of each, and the second file's last import and address are
+    // cut, with a warning each.
+    let (imports, more_imports, addresses, more_addresses) = render(&own[..14], &made[..7]);
+    assert_eq!(
+        imports,
+        [&own[..14], &theirs.map(String::from)[..2]].concat()
+    );
+    assert_eq!(
+        addresses,
+        [&made[..7], &[treasurer.to_string()][..]].concat()
+    );
+    assert!(more_imports && more_addresses);
+
+    // When the extra one is the second file's own, it is found again, not
+    // cut, and nothing is announced.
+    let repeated_imports = [&own[..13], &[theirs[2].to_string()][..]].concat();
+    let repeated_addresses = [&made[..6], &[v.address.clone()][..]].concat();
+    let (imports, more_imports, addresses, more_addresses) =
+        render(&repeated_imports, &repeated_addresses);
+    assert_eq!(
+        imports,
+        [&repeated_imports[..], &theirs.map(String::from)[..2]].concat()
+    );
+    assert_eq!(
+        addresses,
+        [&made[..6], &[me.clone(), treasurer.to_string()][..]].concat()
+    );
+    assert!(!more_imports && !more_addresses);
 }
 
 #[test]
@@ -811,6 +899,9 @@ fn source_scanner_resists_evasion() {
         listed(&bech32m(&v.address)),
         vec![me.clone(), treasurer.to_string()]
     );
+    // Nor is one whose separator is not `1`.
+    assert_eq!(listed(&format!("g0{}", &found[2..])), untouched);
+    assert_eq!(listed(&format!("a1{}", &found[2..])), untouched);
     // A checksum that is neither is no address.
     let mut neither = found.to_string().into_bytes();
     neither[39] = if neither[39] == b'q' { b'p' } else { b'q' };
@@ -1155,7 +1246,27 @@ fn text_that_cannot_become_valid_is_refused_where_it_goes_wrong() {
         (&b"\\u203"[..], Some(4)),
         (&b"\\u0041"[..], Some(4)),
         (&b"\\u0008"[..], Some(5)),
+        (&b"\\u0009"[..], Some(5)),
+        (&b"\\u000a"[..], Some(5)),
+        (&b"\\u000c"[..], Some(5)),
+        (&b"\\u000d"[..], Some(5)),
+        (&b"\\u0022"[..], Some(5)),
+        (&b"\\u005c"[..], Some(4)),
+        (&b"\\u000b"[..], None),
         (&b"\\u202a"[..], Some(5)),
+        // The short escapes gno writes, and the characters it never leaves raw.
+        (&b"\\b"[..], None),
+        (&b"\\t"[..], None),
+        (&b"\\n"[..], None),
+        (&b"\\f"[..], None),
+        (&b"\\r"[..], None),
+        (&b"\\\""[..], None),
+        (&b"\\\\"[..], None),
+        (&b"<"[..], Some(0)),
+        (&b">"[..], Some(0)),
+        (&b"&"[..], Some(0)),
+        (&b"\x1f"[..], Some(0)),
+        (&b"\x09"[..], Some(0)),
         (&b"\\u001F"[..], Some(5)),
     ] {
         assert_eq!(fed(bytes), refused, "{bytes:x?}");

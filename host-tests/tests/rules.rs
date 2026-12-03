@@ -259,6 +259,9 @@ fn a_package_lives_under_a_domain_a_chain_can_have() {
         (".land", false),
         ("gno.l", false),
         ("gno.l4nd", false),
+        ("gno.la", true),
+        (&format!("a.{label}")[..], true),
+        (&format!("a.a{label}")[..], false),
     ] {
         for kind in ["r", "p"] {
             let path = format!("{domain}/{kind}/demo");
@@ -601,6 +604,36 @@ fn a_session_grant_follows_gno() {
         r.fields.iter().filter(|f| f.name == "Allowed").count(),
         rules::MAX_ALLOW_PATHS
     );
+    // A grant that lets scripts run needs the setting wherever it stands.
+    for (grant, warning) in [
+        ("vm/run", "Session may run any script as you"),
+        (
+            "*",
+            "Session may send coins, call any realm and run scripts",
+        ),
+    ] {
+        for entries in [["bank/send", grant], [grant, "bank/send"]] {
+            let list = format!(r#""allow_paths":["{}","{}"],"#, entries[0], entries[1]);
+            let r = changed(&v, "create_session", paths, &list).unwrap();
+            assert_eq!((r.blind, r.runs_code), (false, true), "{entries:?}");
+            let allowed: Vec<&str> = r
+                .fields
+                .iter()
+                .filter(|f| f.name == "Allowed")
+                .map(|f| f.value.as_str())
+                .collect();
+            assert_eq!(allowed, entries, "{entries:?}");
+            let warnings: Vec<&str> = r
+                .fields
+                .iter()
+                .filter(|f| f.name == "Warning")
+                .map(|f| f.value.as_str())
+                .collect();
+            assert_eq!(warnings, [warning], "{entries:?}");
+        }
+    }
+    let r = changed(&v, "create_session", paths, &list(2)).unwrap();
+    assert_eq!((r.blind, r.runs_code), (false, false));
     // A message type is shown as written: only a call entry reaches below.
     assert_eq!(value(&r, "Allowed"), "bank/send");
     assert_eq!(

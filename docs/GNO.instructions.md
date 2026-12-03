@@ -176,9 +176,12 @@ still be refused by the chain for those reasons.
   arithmetic only. Other denoms keep their amount and name, with a space between, and coins are
   separated by a comma and a space: `12foo,3xyz` is shown as `12 foo, 3 xyz`.
 - `MsgSend`: `amount` is not empty, and `to_address` is a lowercase `g1` address with a valid
-  checksum other than the all-zero address.
+  bech32 checksum other than the all-zero address. gno writes no other spelling, so an
+  uppercase one or one with a bech32m checksum is refused here, and in a signer field is a
+  wrong signer.
 - `m_call`: `pkg_path` is a realm path as gno's `IsRealmPath` defines it and not an internal one
-  (`IsInternalPath`). A realm path is `domain.tld/r/name[/name...]`: a domain of one or more
+  (`IsInternalPath`, which like the device looks only at the first `/internal` in the path, and
+  takes it for an element when `/` or the end follows). A realm path is `domain.tld/r/name[/name...]`: a domain of one or more
   labels of 1 to 63 lowercase letters, digits and `-`, none starting or ending with `-`, a
   top-level domain of 2 to 63 lowercase letters (lowercase and the top-level domain's length
   are the package path grammar's; the shape of a label is that of the chain's own domain, under
@@ -192,8 +195,8 @@ still be refused by the chain for those reasons.
   function called from outside its package. Its ASCII characters are checked exactly; non-ASCII
   ones are let through, since the device carries no Unicode tables, and the chain refuses those
   that are not letters or digits, or a first one that is not uppercase. `send` is credited to
-  the realm called. When `send` is not empty, gno undoes the whole call if the realm's code never looks at the coins
-  sent with it, which the device cannot foresee. Each of `args` is shown under "Arg N", escaped like every other
+  the realm called. When `send` is not empty, gno undoes the whole call if nothing it runs takes notice of the coins
+  sent with it (reading them, or using the banker they came through), which the device cannot foresee. Each of `args` is shown under "Arg N", escaped like every other
   value and never interpreted.
 - `max_deposit` (`m_call`, `m_addpkg`, `m_run`) is either empty, shown as "Chain default", or a
   single positive `ugnot` coin. This is narrower than gno, by design. When a message executes,
@@ -257,7 +260,8 @@ still be refused by the chain for those reasons.
   the device shows the limit and does not model its use. The limit is on the account's own coins: a session allowed to call a realm can
   still make that realm pay out of the realm's coins. `spend_period`, when present, is from 1 to 2,592,000 seconds (30 days,
   `MaxSpendPeriod`). Absent with a limit, the limit is a lifetime one, shown as "Lifetime (never
-  resets)". Absent without a limit, nothing is shown for it.
+  resets)". Absent without a limit, nothing is shown for it. Present, it is shown in seconds
+  ("60 seconds"), with a limit or without one.
 - **Reach.** The device manages the sessions of its own account. It cannot act as another
   account's session key, since every message it signs names its own address as signer.
 
