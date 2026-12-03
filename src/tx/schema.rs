@@ -37,7 +37,8 @@ pub enum Leaf {
     /// The `type` of a sign-data document's message, where a transaction's
     /// message has `@type`.
     SignDataType,
-    /// The text a sign-data document proves the signer read.
+    /// The text of a sign-data document: what is shown for review and what
+    /// the signature covers.
     SignDataText,
     Origin,
     Purpose,

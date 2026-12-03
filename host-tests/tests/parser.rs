@@ -55,9 +55,10 @@ fn parse(address: &str, doc: &str) -> Result<Review, Error> {
     parse_chunked(address, doc.as_bytes(), 255)
 }
 
-/// The review without its leading Sequence and Signer fields, which every
-/// review starts with (see `every_transaction_review_starts_with_sequence_and_signer`).
-fn fields(r: &Review) -> Vec<(String, String)> {
+/// A transaction's review without its leading Sequence and Signer fields,
+/// which every such review starts with (see
+/// `every_transaction_review_starts_with_sequence_and_signer`).
+fn transaction_fields(r: &Review) -> Vec<(String, String)> {
     assert_eq!(r.fields[0].name, "Sequence");
     assert_eq!(r.fields[1].name, "Signer");
     r.fields[2..]
@@ -130,7 +131,7 @@ fn send_review() {
     let r = parse(&v.address, &case(&v, "send")).unwrap();
     assert!(!r.blind);
     assert_eq!(
-        fields(&r),
+        transaction_fields(&r),
         pairs(&[
             ("Type", "Send"),
             ("To", "g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"),
@@ -147,7 +148,7 @@ fn memo_is_shown_before_the_fee() {
     let v = vectors();
     let r = parse(&v.address, &case(&v, "send_memo")).unwrap();
     assert_eq!(
-        fields(&r),
+        transaction_fields(&r),
         pairs(&[
             ("Type", "Send"),
             ("To", "g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"),
@@ -165,7 +166,7 @@ fn call_review() {
     let v = vectors();
     let r = parse(&v.address, &case(&v, "call")).unwrap();
     assert_eq!(
-        fields(&r)[..7],
+        transaction_fields(&r)[..7],
         pairs(&[
             ("Type", "Call realm"),
             ("Realm", "gno.land/r/demo/boards"),
@@ -177,12 +178,12 @@ fn call_review() {
         ])[..]
     );
     assert_eq!(
-        fields(&r)[7],
+        transaction_fields(&r)[7],
         ("Max deposit".into(), "Chain default".into())
     );
 
     let r = parse(&v.address, &case(&v, "call_send_no_args")).unwrap();
-    let f = fields(&r);
+    let f = transaction_fields(&r);
     assert!(f.contains(&("Send".into(), "0.000005 GNOT".into())));
     assert!(f.contains(&("Max deposit".into(), "0.000007 GNOT".into())));
     assert!(!f.iter().any(|(n, _)| n.starts_with("Arg")));
@@ -192,7 +193,7 @@ fn call_review() {
 fn multiple_messages_are_numbered() {
     let v = vectors();
     let r = parse(&v.address, &case(&v, "two_msgs")).unwrap();
-    let names: Vec<_> = fields(&r).into_iter().map(|(n, _)| n).collect();
+    let names: Vec<_> = transaction_fields(&r).into_iter().map(|(n, _)| n).collect();
     assert_eq!(
         &names[..6],
         ["Message 1", "To", "Amount", "Message 2", "To", "Amount"]
@@ -204,7 +205,7 @@ fn multiple_messages_are_numbered() {
     let doc = case(&v, "two_msgs");
     let at = doc.rfind(first).unwrap();
     let doc = format!("{}{}{}", &doc[..at], second, &doc[at + first.len()..]);
-    let f = fields(&parse(&v.address, &doc).unwrap());
+    let f = transaction_fields(&parse(&v.address, &doc).unwrap());
     assert_eq!(
         f[..6],
         pairs(&[
@@ -392,7 +393,7 @@ fn a_comma_is_followed_by_another_element() {
 #[test]
 fn enable_and_reject_package() {
     let v = vectors();
-    let f = fields(&parse(&v.address, &case(&v, "enable_pkg")).unwrap());
+    let f = transaction_fields(&parse(&v.address, &case(&v, "enable_pkg")).unwrap());
     assert_eq!(
         f[..4],
         pairs(&[
@@ -405,7 +406,7 @@ fn enable_and_reject_package() {
             ("Submitted at", "block 42"),
         ])[..]
     );
-    let f = fields(&parse(&v.address, &case(&v, "reject_pkg")).unwrap());
+    let f = transaction_fields(&parse(&v.address, &case(&v, "reject_pkg")).unwrap());
     assert_eq!(
         f[..2],
         pairs(&[
@@ -415,7 +416,7 @@ fn enable_and_reject_package() {
     );
 
     let unpinned = case(&v, "enable_pkg").replace("\"pkg_height\":\"42\"", "\"pkg_height\":\"0\"");
-    let f = fields(&parse(&v.address, &unpinned).unwrap());
+    let f = transaction_fields(&parse(&v.address, &unpinned).unwrap());
     assert_eq!(
         f[1],
         (
@@ -431,7 +432,7 @@ fn enable_and_reject_package() {
 #[test]
 fn sessions() {
     let v = vectors();
-    let f = fields(&parse(&v.address, &case(&v, "create_session")).unwrap());
+    let f = transaction_fields(&parse(&v.address, &case(&v, "create_session")).unwrap());
     // Derived by gno, not read back from the review.
     let session_key = v.session_key_address.clone();
     assert_ne!(session_key, v.address);
@@ -450,7 +451,7 @@ fn sessions() {
         ])[..]
     );
 
-    let f = fields(&parse(&v.address, &case(&v, "create_session_minimal")).unwrap());
+    let f = transaction_fields(&parse(&v.address, &case(&v, "create_session_minimal")).unwrap());
     assert_eq!(
         f[..7],
         pairs(&[
@@ -467,12 +468,12 @@ fn sessions() {
         ])[..]
     );
 
-    let f = fields(&parse(&v.address, &case(&v, "revoke_session")).unwrap());
+    let f = transaction_fields(&parse(&v.address, &case(&v, "revoke_session")).unwrap());
     assert_eq!(
         f[..2],
         pairs(&[("Type", "Revoke session"), ("Session key", &session_key)])[..]
     );
-    let f = fields(&parse(&v.address, &case(&v, "revoke_all_sessions")).unwrap());
+    let f = transaction_fields(&parse(&v.address, &case(&v, "revoke_all_sessions")).unwrap());
     assert_eq!(f[0], ("Type".into(), "Revoke all sessions".into()));
 }
 
@@ -483,12 +484,12 @@ fn package_messages_are_blind_with_fingerprint() {
         let doc = case(&v, name);
         let r = parse(&v.address, &doc).unwrap();
         assert!(r.blind, "{name}");
-        let f = fields(&r);
+        let f = transaction_fields(&r);
         assert_eq!(f[0], ("Type".into(), title.into()));
         let fp = f.iter().find(|(n, _)| n == "Fingerprint").unwrap();
         assert_eq!(fp.1, reference_fingerprint(&doc), "{name}");
     }
-    let f = fields(&parse(&v.address, &case(&v, "addpkg")).unwrap());
+    let f = transaction_fields(&parse(&v.address, &case(&v, "addpkg")).unwrap());
     assert_eq!(
         f[1..10],
         pairs(&[
@@ -506,7 +507,7 @@ fn package_messages_are_blind_with_fingerprint() {
             ("Source size", "122 bytes"),
         ])[..]
     );
-    let f = fields(&parse(&v.address, &case(&v, "run")).unwrap());
+    let f = transaction_fields(&parse(&v.address, &case(&v, "run")).unwrap());
     assert_eq!(
         f[1],
         (
@@ -518,7 +519,7 @@ fn package_messages_are_blind_with_fingerprint() {
 
 /// The fields of a run's review from its send up to the transaction's own.
 fn run_amounts(address: &str, doc: &str) -> Vec<(String, String)> {
-    let f = fields(&parse(address, doc).unwrap());
+    let f = transaction_fields(&parse(address, doc).unwrap());
     let start = f.iter().position(|(n, _)| n == "Send to self").unwrap();
     let end = f.iter().position(|(n, _)| n == "Fee").unwrap();
     f[start..end].to_vec()
@@ -601,7 +602,7 @@ fn fingerprints_match_the_host_command() {
 
 /// The package fields of a single-message review, between the type and `Send`.
 fn package_fields(address: &str, doc: &str) -> Vec<(String, String)> {
-    let f = fields(&parse(address, doc).unwrap());
+    let f = transaction_fields(&parse(address, doc).unwrap());
     let end = f.iter().position(|(n, _)| n == "Send").unwrap();
     f[1..end].to_vec()
 }
@@ -647,7 +648,10 @@ fn package_review_highlights_executed_source() {
     // Token state survives any chunking of the stream.
     for chunk in [1, 2, 3, 7, 64] {
         let r = parse_chunked(&v.address, doc.as_bytes(), chunk).unwrap();
-        assert_eq!(fields(&r), fields(&parse(&v.address, &doc).unwrap()));
+        assert_eq!(
+            transaction_fields(&r),
+            transaction_fields(&parse(&v.address, &doc).unwrap())
+        );
     }
 }
 
@@ -656,7 +660,7 @@ fn package_review_announces_what_it_cannot_list() {
     let v = vectors();
     let doc = case(&v, "addpkg_limits");
     let r = parse(&v.address, &doc).unwrap();
-    let f = fields(&r);
+    let f = transaction_fields(&r);
     assert_eq!(
         f[1..4],
         pairs(&[
@@ -1126,7 +1130,7 @@ fn rejects_hostile_payloads() {
 fn display_escapes_unprintable_bytes() {
     let v = vectors();
     let doc = case(&v, "send_memo").replace("\"memo\":\"thanks\"", "\"memo\":\"a\\nb\\\\c\u{e9}\"");
-    let f = fields(&parse(&v.address, &doc).unwrap());
+    let f = transaction_fields(&parse(&v.address, &doc).unwrap());
     let memo = f.iter().find(|(n, _)| n == "Memo").unwrap();
     assert_eq!(memo.1, "a\\x0ab\\\\c\\xc3\\xa9");
 }
@@ -1305,7 +1309,7 @@ fn spaces_a_screen_would_not_show_are_escaped() {
     let v = vectors();
     let args = r#""args":["1","Hello","World"]"#;
     let doc = case(&v, "call").replacen(args, r#""args":[" ","  ","a  b "]"#, 1);
-    let f = fields(&parse(&v.address, &doc).unwrap());
+    let f = transaction_fields(&parse(&v.address, &doc).unwrap());
     let arg = |n: &str| f.iter().find(|(name, _)| name == n).unwrap().1.clone();
     assert_eq!(arg("Arg 1"), "\\x20");
     assert_eq!(arg("Arg 2"), "\\x20\\x20");
@@ -1486,7 +1490,7 @@ fn strings_must_be_encoded_as_gno_encodes_them() {
     let decoded: Value = serde_json::from_str(&doc).unwrap();
     let mut expected = String::new();
     encoding::push_display(&mut expected, decoded["memo"].as_str().unwrap().as_bytes());
-    let f = fields(&parse(&v.address, &doc).unwrap());
+    let f = transaction_fields(&parse(&v.address, &doc).unwrap());
     assert_eq!(f.iter().find(|(n, _)| n == "Memo").unwrap().1, expected);
 
     // Other spellings of the same characters would be re-rendered differently
@@ -1555,7 +1559,7 @@ fn coins_must_be_valid_tm2_coins() {
             "{bad}"
         );
     }
-    let f = fields(&parse(&v.address, &send("1ugnot,2zzz")).unwrap());
+    let f = transaction_fields(&parse(&v.address, &send("1ugnot,2zzz")).unwrap());
     assert!(f.contains(&("Amount".into(), "0.000001 GNOT, 2 zzz".into())));
 }
 
@@ -1597,7 +1601,7 @@ fn max_deposit_is_an_explicit_ugnot_cap_or_the_default() {
         );
     }
     let doc = call.replace("\"max_deposit\":\"\"", "\"max_deposit\":\"2500000ugnot\"");
-    let f = fields(&parse(&v.address, &doc).unwrap());
+    let f = transaction_fields(&parse(&v.address, &doc).unwrap());
     assert!(f.contains(&("Max deposit".into(), "2.5 GNOT".into())));
 }
 
@@ -1606,7 +1610,7 @@ fn sessions_that_can_run_code_need_the_packages_setting() {
     let v = vectors();
     let r = parse(&v.address, &case(&v, "create_session_run")).unwrap();
     assert!(r.runs_code && !r.blind);
-    let f = fields(&r);
+    let f = transaction_fields(&r);
     assert_eq!(
         f[..2],
         pairs(&[
@@ -1642,7 +1646,7 @@ fn sessions_that_can_run_code_need_the_packages_setting() {
 fn lifetime_spend_limit_is_a_warning() {
     let v = vectors();
     let doc = case(&v, "create_session").replace(",\"spend_period\":\"86400\"", "");
-    let f = fields(&parse(&v.address, &doc).unwrap());
+    let f = transaction_fields(&parse(&v.address, &doc).unwrap());
     assert!(f.contains(&("Warning".into(), "Spend limit never resets".into())));
     assert!(f.contains(&("Spend period".into(), "Lifetime (never resets)".into())));
 }

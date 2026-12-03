@@ -171,9 +171,11 @@ What a host does after an answer other than `OK` depends on who answered:
   answers `WRONG_APDU_LENGTH` when it carries none (should the system fail in
   a way the SDK does not know, the SDK panics and the app exits, as below), and a BOLOS instruction the SDK does not know, answered
   `0x6E01`.
-  The quit command (`B0 A7`), sent between two chunks, exits the app, and
-  the session with it: after the app is opened again the host starts at
-  step 1.
+  The quit command (`B0 A7`), sent between two chunks, is answered `0x9000`
+  with no data, then exits the app, and the session with it: after the app
+  is opened again the host starts at step 1. The SDK looks at neither the
+  parameters nor the data of `B0 A7` and `B0 01`, once the frame is well
+  formed.
 - **The host does not know whether a chunk arrived.** It starts again at
   step 1. Resending the chunk could feed the same bytes twice. The app may
   also have stopped, since the SDK panics when the system fails to hand it a
@@ -296,9 +298,9 @@ that of the first check to fail, not of the first invalid byte:
   document that is over the limit before that point is refused as too large,
   whatever else is wrong with it. What is counted only at the end: those
   fields against the limit of 58, with the signer's; the signer's bytes; and
-  with several messages the longer "Message N" labels. A document sent whole
-  in a chunk that says more follows can therefore be acknowledged, and the
-  empty last chunk return `TX_TOO_LARGE`.
+  with several messages the longer "Message N" labels. A document whose
+  last chunk of data says that more follows can therefore be acknowledged to
+  its last `}`, and the empty chunk that ends it return `TX_TOO_LARGE`.
 
 The statuses:
 

@@ -55,8 +55,9 @@ whitespace (`GetSignaturePayload` in `tm2/pkg/std/doc.go`):
 {"account_number":"7","chain_id":"gnoland1","fee":{"amount":[{"amount":"1000000","denom":"ugnot"}],"gas":"2000000"},"memo":"","msgs":[...],"sequence":"3"}
 ```
 
-- `uint64`/`int64` values are JSON **strings** holding a canonical decimal: digits only, no sign,
-  no leading zero. `account_number` and `sequence` are unsigned 64-bit. A transaction's `gas`
+- `uint64`/`int64` values are JSON **strings** holding a decimal. The device takes the canonical form of a number
+  that is not negative: digits only, no sign, no leading zero. (amino writes a negative `int64`
+  with its sign; no field the device accepts may be negative.) `account_number` and `sequence` are unsigned 64-bit. A transaction's `gas`
   is from 1 to `2^60 - 1` (`maxGasWanted` in `tm2/pkg/std/tx.go`): the ante handler charges gas
   for each byte of a transaction, so zero can never do for a transaction delivered to a running
   chain (genesis, at height zero, runs unmetered). The device checks that it is not zero,
@@ -177,7 +178,8 @@ still be refused by the chain for those reasons.
   most. A denom is
   3 to 274 bytes (`MaxDenomLength`): a lowercase letter or `/`, then lowercase letters, digits and
   `_ . : / -`. `ugnot` amounts are shown as GNOT (1 GNOT = 1,000,000 ugnot) using integer
-  arithmetic only. Other denoms keep their amount and name, with a space between, and coins are
+  arithmetic only, with no more decimals than the amount needs and no decimal point for a whole
+  number: `1000ugnot` is `0.001 GNOT` and `2000000ugnot` is `2 GNOT`. Other denoms keep their amount and name, with a space between, and coins are
   separated by a comma and a space: `12foo,3xyz` is shown as `12 foo, 3 xyz`.
 - `MsgSend`: `amount` is not empty, and `to_address` is a lowercase `g1` address with a valid
   bech32 checksum other than the all-zero address. gno writes no other spelling, so an
@@ -201,7 +203,9 @@ still be refused by the chain for those reasons.
   that are not letters or digits, or a first one that is not uppercase. `send` is credited to
   the realm called. When `send` is not empty, gno undoes the whole call if nothing it runs takes notice of the coins
   sent with it (reading them, or using the banker they came through), which the device cannot foresee. Each of `args` is shown under "Arg N", escaped like every other
-  value and never interpreted.
+  value and never interpreted. A call alone in a transaction without a memo can show 48 of them:
+  the review's 58 fields less the transaction's five and the call's other five. A memo or
+  another message leaves fewer, and the review's byte limit applies as well.
 - `max_deposit` (`m_call`, `m_addpkg`, `m_run`) is either empty, shown as "Chain default", or a
   single positive `ugnot` coin. This is narrower than gno, by design. When a message executes,
   gno reads only the `ugnot` amount of whatever coins it is given and uses the chain's
