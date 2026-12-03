@@ -100,6 +100,17 @@ fn rejects_anything_but_strict_der() {
         sequence.extend(body);
         reject(&sequence);
     }
+    // A first byte of exactly 0x80 is a negative number without its padding.
+    let mut negative = vec![0x02, 32, 0x80];
+    negative.extend([0x01u8; 31]);
+    for body in [
+        [negative.clone(), int(&s)].concat(),
+        [int(&r), negative].concat(),
+    ] {
+        let mut sequence = vec![0x30, body.len() as u8];
+        sequence.extend(body);
+        reject(&sequence);
+    }
     // Either scalar under another tag than INTEGER.
     for at in [2, 4 + good[3] as usize] {
         assert_eq!(good[at], 0x02);
