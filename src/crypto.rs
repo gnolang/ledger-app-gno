@@ -49,6 +49,9 @@ impl tx::Hashes for DeviceHashes {
 }
 
 /// Derives the 33-byte compressed public key for `path`.
+///
+/// The SDK's derivation has no error return: a derivation the system refuses
+/// ends the app. Only the public key's computation can fail here.
 pub fn public_key(path: &Bip32Path) -> Result<[u8; PUBKEY_LEN], AppSW> {
     let key = Secp256k1::derive_from_path(path.as_ref());
     let point = key.public_key().map_err(|_| AppSW::KeyDeriveFail)?.pubkey;

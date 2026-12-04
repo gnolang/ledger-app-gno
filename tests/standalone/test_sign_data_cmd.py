@@ -5,7 +5,16 @@ their message and reviews them as a message, never as a transaction.
 """
 
 import pytest
-from application_client.gno_command_sender import Errors, GnoCommandSender
+from application_client.gno_command_sender import (
+    CLA,
+    MAX_APDU_LEN,
+    P1,
+    P2,
+    Errors,
+    GnoCommandSender,
+    InsType,
+    split_message,
+)
 from application_client.gno_response_unpacker import unpack_sign_tx_response
 from application_client.utils import (
     check_signature_validity,
@@ -14,6 +23,7 @@ from application_client.utils import (
     sign_bytes,
 )
 from ragger.error import ExceptionRAPDU
+from ragger.navigator import NavIns, NavInsID
 
 VECTORS = load_vectors()
 PATH = "m/" + VECTORS["path"]
@@ -52,6 +62,17 @@ def test_sign_data(backend, scenario_navigator, name):
     assert signature == reference_signature(VECTORS, name)
 
 
+def test_sign_data_spaces(backend, scenario_navigator):
+    """A text of spaces alone is shown as `\\x20` for each, so that one space
+    and two are told apart; so are the spaces that end a line."""
+    payload = proof_with_text("  \\nto you ")
+    client = GnoCommandSender(backend)
+    with client.sign_tx(PATH, payload):
+        scenario_navigator.review_approve(test_name="test_sign_data_spaces")
+    signature = unpack_sign_tx_response(client.get_async_response().data)
+    assert check_signature_validity(PUBKEY, signature, payload)
+
+
 def test_sign_data_rejected(backend, scenario_navigator):
     client = GnoCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:
@@ -59,6 +80,10 @@ def test_sign_data_rejected(backend, scenario_navigator):
             scenario_navigator.review_reject(test_name="test_sign_data_rejected")
     assert e.value.status == Errors.SW_DENY
     assert len(e.value.data) == 0
+    backend.wait_for_home_screen()
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_LAST, data=b"")
+    assert e.value.status == Errors.SW_TX_NO_SESSION
 
 
 def test_sign_data_wrong_signer(backend):
@@ -94,7 +119,7 @@ def test_sign_data_wrong_signer(backend):
         (TEXT, b'"data":"Sign in\\tnonce: 1"'),
         (TEXT, b'"data":"Sign in\\u001b[2Jnonce: 1"'),
         (TEXT, b'"data":"Sign in\\u2028nonce: 1"'),
-        # The origin is exactly what a browser writes for a page.
+        # The origin is in gno's one spelling, a browser's for a page.
         (ORIGIN, b'"origin":""'),
         (ORIGIN, b'"origin":"gno.land"'),
         (ORIGIN, b'"origin":"https://gno.land/"'),
@@ -126,21 +151,90 @@ def test_sign_data_with_a_transaction_message(backend):
     send = sign_bytes(VECTORS, "send")
     send_msg = send[send.index(b'"msgs":[') + len(b'"msgs":[') : send.index(b'],"sequence"')]
     client = GnoCommandSender(backend)
-    for msgs in (proof_msg + b"," + send_msg, send_msg + b"," + proof_msg, proof_msg + b"," + proof_msg):
+    for msgs in (proof_msg + b"," + send_msg, proof_msg + b"," + proof_msg):
         with pytest.raises(ExceptionRAPDU) as e:
             client.sign_tx_no_ui(PATH, proof[:msgs_start] + msgs + proof[msgs_end:])
         assert e.value.status == Errors.SW_TX_PARSING_FAIL
 
+    # A proof after a send, in the send's own paid transaction: the send is
+    # taken, and the chunk that closes the proof's type is refused.
+    end = send.index(b'],"sequence"')
+    payload = send[:end] + b"," + proof_msg + send[end:]
+    proof_type = payload.index(MESSAGE_TYPE) + len(MESSAGE_TYPE)
+    client.sign_tx_start(PATH)
+    for chunk in split_message(payload[: proof_type - 1], MAX_APDU_LEN):
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=chunk)
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(
+            cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_NEXT, p2=P2.SIGN_TX_MORE, data=payload[proof_type - 1 : proof_type]
+        )
+    assert e.value.status == Errors.SW_TX_PARSING_FAIL
+
+
+# Two-byte characters are the widest on screen, at four characters a byte.
+# The last differs from the rest, so a text cut short anywhere is told apart.
+WIDE_CHAR, LAST_CHAR = "é", "ü"
+WIDE_CHARS = MAX_TEXT_LEN // len(WIDE_CHAR.encode("utf-8")) - 1
+LONGEST_TEXT = WIDE_CHAR * WIDE_CHARS + LAST_CHAR
+assert len(LONGEST_TEXT.encode("utf-8")) == MAX_TEXT_LEN
+# How the device shows the text: the most characters any text takes.
+LONGEST_TEXT_SHOWN = "\\xc3\\xa9" * WIDE_CHARS + "\\xc3\\xbc"
+assert len(LONGEST_TEXT_SHOWN) == 4 * MAX_TEXT_LEN
+
 
 def test_sign_data_longest_text(backend, scenario_navigator):
     """The longest text, at its widest on screen, fits in device memory.
-    Nano X has the least heap to show it."""
-    wide_char = "é"
-    text = wide_char * (MAX_TEXT_LEN // len(wide_char.encode("utf-8")))
-    payload = proof_with_text(text)
+    Nano X has the least heap to show it. On Nano the reference screens page
+    through all of it, down to its last character; touch devices show its start here
+    and the rest in test_sign_data_longest_text_in_full."""
+    payload = proof_with_text(LONGEST_TEXT)
     client = GnoCommandSender(backend)
     with client.sign_tx(PATH, payload):
-        scenario_navigator.review_approve(do_comparison=False)
+        scenario_navigator.review_approve(test_name="test_sign_data_longest_text")
+    signature = unpack_sign_tx_response(client.get_async_response().data)
+    assert check_signature_validity(PUBKEY, signature, payload)
+
+
+def screen_texts(backend) -> list[str]:
+    return [event["text"] for event in backend.get_current_screen_content()["events"]]
+
+
+def test_sign_data_longest_text_in_full(device, backend, navigator):
+    """On touch devices a long value is cut short with a "More" button. Opening
+    it shows the whole text, to its last character."""
+    if device.is_nano:
+        pytest.skip("Nano pages through the whole text in the review itself")
+    more = "More"
+    most_pages = 12
+    payload = proof_with_text(LONGEST_TEXT)
+    client = GnoCommandSender(backend)
+    with client.sign_tx(PATH, payload):
+        backend.wait_for_text_on_screen("Review message")
+        for _ in range(most_pages):
+            if more in screen_texts(backend):
+                break
+            navigator.navigate([NavInsID.USE_CASE_REVIEW_NEXT], screen_change_before_first_instruction=False)
+        button = next(e for e in backend.get_current_screen_content()["events"] if e["text"] == more)
+        centre = (button["x"] + button["w"] // 2, button["y"] + button["h"] // 2)
+        navigator.navigate([NavIns(NavInsID.TOUCH, centre)], screen_change_before_first_instruction=False)
+
+        # The details view pages through the value under its label, marking
+        # each page but the last as continued. Its lines, joined, are the text.
+        label, continued = "Message", "..."
+        shown = ""
+        for _ in range(most_pages):
+            texts = screen_texts(backend)
+            assert texts[0] == label
+            shown += "".join(t for t in texts[1:] if t != continued)
+            if continued not in texts:
+                break
+            navigator.navigate([NavInsID.USE_CASE_VIEW_DETAILS_NEXT], screen_change_before_first_instruction=False)
+        assert shown == LONGEST_TEXT_SHOWN
+
+        navigator.navigate(
+            [NavInsID.USE_CASE_VIEW_DETAILS_EXIT, NavInsID.USE_CASE_REVIEW_NEXT, NavInsID.USE_CASE_REVIEW_CONFIRM],
+            screen_change_before_first_instruction=False,
+        )
     signature = unpack_sign_tx_response(client.get_async_response().data)
     assert check_signature_validity(PUBKEY, signature, payload)
 

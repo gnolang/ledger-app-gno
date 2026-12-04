@@ -4,12 +4,13 @@
 //!
 //! This is a single-pass Go tokenizer, just precise enough to tell code from
 //! comments and string literals. It never fails: a file that is not valid Go
-//! yields meaningless highlights, and the chain rejects it anyway. Only `.gno`
+//! yields meaningless highlights, and the chain refuses to compile it. Only `.gno`
 //! files the chain executes count (see [`executes`]).
 
 use alloc::vec::Vec;
 
 use super::encoding::{self, ADDRESS_LEN};
+use super::rules;
 
 pub const MAX_IMPORTS: usize = 16;
 pub const MAX_IMPORT_LEN: usize = 128;
@@ -30,37 +31,39 @@ pub struct Findings {
 }
 
 impl Findings {
-    /// Records an import path; returns whether it was new and listed.
-    pub fn add_import(&mut self, path: &[u8]) -> bool {
-        if self.imports.iter().any(|p| p.as_slice() == path) {
-            return false;
+    pub fn has_import(&self, path: &[u8]) -> bool {
+        self.imports.iter().any(|p| p.as_slice() == path)
+    }
+
+    /// Lists an import path unless it is listed already or the list is full.
+    pub fn add_import(&mut self, path: &[u8]) {
+        if self.has_import(path) {
+            return;
         }
         if self.imports.len() == MAX_IMPORTS {
             self.more_imports = true;
-            return false;
+            return;
         }
         self.imports.push(path.to_vec());
-        true
     }
 
-    /// Records an address; returns whether it was new and listed.
-    pub fn add_address(&mut self, addr: &[u8; ADDRESS_LEN]) -> bool {
+    /// Lists an address unless it is listed already or the list is full.
+    pub fn add_address(&mut self, addr: &[u8; ADDRESS_LEN]) {
         if self.addresses.contains(addr) {
-            return false;
+            return;
         }
         if self.addresses.len() == MAX_ADDRESSES {
             self.more_addresses = true;
-            return false;
+            return;
         }
         self.addresses.push(*addr);
-        true
     }
 }
 
 /// Whether the chain compiles and runs a package file. Test files are stored
 /// but never executed, so their contents cannot move funds.
 pub fn executes(name: &[u8]) -> bool {
-    name.ends_with(b".gno") && !name.ends_with(b"_test.gno") && !name.ends_with(b"_filetest.gno")
+    rules::is_executed_file(name)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -74,6 +77,10 @@ enum Lex {
     BlockStar,
     Str,
     StrEscape,
+    /// The hex digits of a `\x`, `\u` or `\U` escape, this many to come.
+    StrHex(u8),
+    /// The digits of an octal escape, this many to come.
+    StrOctal(u8),
     RawStr,
     Rune,
     RuneEscape,
@@ -99,14 +106,22 @@ pub struct Scanner {
     word_len: usize,
     /// Whether the open string literal is an import path being captured.
     capture: bool,
+    /// The value of the numeric escape being read.
+    escape: u32,
     literal: Vec<u8>,
     found: Findings,
 }
 
-/// Identifier characters, plus every non-ASCII byte so that a Unicode
+/// Identifier characters in code, plus every non-ASCII byte so that a Unicode
 /// identifier is never split into an ASCII keyword or address.
 fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+    is_text_word_byte(b) || b >= 0x80
+}
+
+/// Word characters inside a string literal, where text is no identifier: an
+/// address next to non-ASCII punctuation still stands alone.
+fn is_text_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 impl Default for Scanner {
@@ -123,6 +138,7 @@ impl Scanner {
             word: [0; WORD_CAP],
             word_len: 0,
             capture: false,
+            escape: 0,
             literal: Vec::new(),
             found: Findings::default(),
         }
@@ -171,18 +187,44 @@ impl Scanner {
                 // An unterminated literal is invalid Go; resynchronize on the next line.
                 b'\n' => self.abandon_literal(),
                 b'\\' => {
-                    self.end_word();
                     self.take_literal_byte(b);
                     self.lex = Lex::StrEscape;
                 }
                 _ => self.literal_byte(b),
             },
+            // An escape is the one character it stands for: its digits are
+            // not the word's, and the character joins or ends the word.
             Lex::StrEscape => {
                 self.take_literal_byte(b);
-                self.lex = Lex::Str;
+                self.escape = 0;
+                self.lex = match b {
+                    b'x' => Lex::StrHex(2),
+                    b'u' => Lex::StrHex(4),
+                    b'U' => Lex::StrHex(8),
+                    b'0'..=b'7' => {
+                        self.escape = (b - b'0') as u32;
+                        Lex::StrOctal(2)
+                    }
+                    // The others stand for a control character, a quote or
+                    // a backslash, none of them a word's.
+                    _ => {
+                        self.end_word();
+                        Lex::Str
+                    }
+                };
             }
+            Lex::StrHex(left) => match (b as char).to_digit(16) {
+                Some(digit) => self.escape_digit(b, 4, digit, left, Lex::StrHex(left - 1)),
+                None => self.broken_escape(b),
+            },
+            Lex::StrOctal(left) => match (b as char).to_digit(8) {
+                Some(digit) => self.escape_digit(b, 3, digit, left, Lex::StrOctal(left - 1)),
+                None => self.broken_escape(b),
+            },
             Lex::RawStr => match b {
                 b'`' => self.end_literal(),
+                // Go drops a carriage return from a raw string's value.
+                b'\r' => self.take_literal_byte(b),
                 _ => self.literal_byte(b),
             },
             Lex::Rune => match b {
@@ -245,8 +287,32 @@ impl Scanner {
 
     /// A byte inside a string literal: part of a possible address, and of the
     /// import path when one is being captured.
+    /// Takes one digit of a numeric escape; the last one settles the
+    /// character, which joins the open word or ends it.
+    fn escape_digit(&mut self, b: u8, bits: u32, digit: u32, left: u8, next: Lex) {
+        self.take_literal_byte(b);
+        // Eight hex digits fill the value exactly, so nothing is shifted out.
+        self.escape = self.escape << bits | digit;
+        if left > 1 {
+            self.lex = next;
+            return;
+        }
+        self.lex = Lex::Str;
+        match u8::try_from(self.escape) {
+            Ok(c) if is_text_word_byte(c) => self.push_word(c),
+            _ => self.end_word(),
+        }
+    }
+
+    /// An escape Go does not accept ends the word; the byte is the string's.
+    fn broken_escape(&mut self, b: u8) {
+        self.end_word();
+        self.lex = Lex::Str;
+        self.byte(b);
+    }
+
     fn literal_byte(&mut self, b: u8) {
-        if is_word_byte(b) {
+        if is_text_word_byte(b) {
             self.push_word(b);
         } else {
             self.end_word();
@@ -284,7 +350,7 @@ impl Scanner {
         if addr.iter().all(|c| !c.is_ascii_lowercase()) {
             addr.make_ascii_lowercase();
         }
-        if encoding::validate_address(&addr).is_ok() {
+        if let Some(addr) = encoding::literal_address(&addr) {
             self.found.add_address(&addr);
         }
     }

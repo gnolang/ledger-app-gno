@@ -37,7 +37,8 @@ pub enum Leaf {
     /// The `type` of a sign-data document's message, where a transaction's
     /// message has `@type`.
     SignDataType,
-    /// The text a sign-data document proves the signer read.
+    /// The text of a sign-data document: what is shown for review and what
+    /// the signature covers.
     SignDataText,
     Origin,
     Purpose,
@@ -57,6 +58,8 @@ pub enum Leaf {
         empty: Option<&'static str>,
         rank: u16,
     },
+    /// The coins a deployment hands to its package.
+    DeploySend,
     /// A VM message's storage-deposit cap. gno only reads its `ugnot` amount
     /// and falls back to the chain default when that is zero.
     MaxDeposit,
@@ -64,7 +67,12 @@ pub enum Leaf {
     MaxSend,
     SpendLimit,
     SpendPeriod,
-    Text(&'static str, u16),
+    /// The realm an `m_call` calls.
+    Realm,
+    /// The function an `m_call` calls.
+    Function,
+    /// The package an approver enables or rejects.
+    PkgTarget,
     Arg,
     AllowPath,
     ExpiresAt,
@@ -153,13 +161,20 @@ const SEND: Node = Node::Str(Leaf::Coins {
     empty: Some("None"),
     rank: rank::SEND,
 });
+/// A script's package address is its caller's, so what a run sends never
+/// leaves the account.
+const RUN_SEND: Node = Node::Str(Leaf::Coins {
+    label: "Send to self",
+    empty: Some("None"),
+    rank: rank::SEND,
+});
 const MAX_DEPOSIT: Node = Node::Str(Leaf::MaxDeposit);
 const SIGNER: Node = Node::Str(Leaf::Signer);
 const SESSION_KEY: Node = Node::Typed(Typed::PubKey);
 
 static TYPE_ONLY: &[Entry] = &[req("@type", Node::Str(Leaf::TypeTag))];
 
-static FEE_COIN: &[Entry] = &[
+pub static FEE_COIN: &[Entry] = &[
     req("amount", Node::Str(Leaf::FeeAmount)),
     req("denom", Node::Str(Leaf::FeeDenom)),
 ];
@@ -203,7 +218,7 @@ pub static SIGN_DOC: &[Entry] = &[
     req("sequence", Node::Str(Leaf::Sequence)),
 ];
 
-pub static FILE: &[Entry] = &[
+static FILE: &[Entry] = &[
     req("body", Node::Str(Leaf::FileBody)),
     req("name", Node::Str(Leaf::FileName)),
 ];
@@ -233,36 +248,37 @@ static MSG_SEND: &[Entry] = &[
 static MSG_CALL: &[Entry] = &[
     opt("args", Node::Arr(&ARG_NODE, 1)),
     req("caller", SIGNER),
-    req("func", Node::Str(Leaf::Text("Function", rank::FUNC))),
+    req("func", Node::Str(Leaf::Function)),
     req("max_deposit", MAX_DEPOSIT),
-    req("pkg_path", Node::Str(Leaf::Text("Realm", rank::REALM))),
+    req("pkg_path", Node::Str(Leaf::Realm)),
     req("send", SEND),
 ];
 static MSG_ADD_PACKAGE: &[Entry] = &[
     req("creator", SIGNER),
     req("max_deposit", MAX_DEPOSIT),
     req("package", Node::Obj(PACKAGE)),
-    req("send", SEND),
+    req("send", Node::Str(Leaf::DeploySend)),
 ];
 static MSG_RUN: &[Entry] = &[
     req("caller", SIGNER),
     req("max_deposit", MAX_DEPOSIT),
     opt("max_send", Node::Str(Leaf::MaxSend)),
     req("package", Node::Obj(PACKAGE)),
-    req("send", SEND),
+    req("send", RUN_SEND),
 ];
 static MSG_ENABLE_PACKAGE: &[Entry] = &[
     req("approver", SIGNER),
     req("pkg_hash", Node::Str(Leaf::PkgHash)),
     req("pkg_height", Node::Str(Leaf::PkgHeight)),
-    req("pkg_path", Node::Str(Leaf::Text("Package", rank::PKG_PATH))),
+    req("pkg_path", Node::Str(Leaf::PkgTarget)),
 ];
 static MSG_REJECT_PACKAGE: &[Entry] = &[
-    req("pkg_path", Node::Str(Leaf::Text("Package", rank::PKG_PATH))),
+    req("pkg_path", Node::Str(Leaf::PkgTarget)),
     req("sender", SIGNER),
 ];
 static MSG_CREATE_SESSION: &[Entry] = &[
-    opt("allow_paths", Node::Arr(&ALLOW_PATH_NODE, 1)),
+    // amino omits an empty list, but gno refuses a session without one.
+    req("allow_paths", Node::Arr(&ALLOW_PATH_NODE, 1)),
     req("creator", SIGNER),
     req("expires_at", Node::Str(Leaf::ExpiresAt)),
     req("session_key", SESSION_KEY),

@@ -106,12 +106,22 @@ fn reviews_what_other_implementations_sign() {
 
 #[test]
 fn a_transaction_is_never_reviewed_as_a_proof() {
-    // A transaction whose other fields are all the proof's fixed ones.
+    // A transaction whose other fields are all the proof's fixed ones pays
+    // no fee, so it is no transaction either.
     let doc = concat!(
         r#"{"account_number":"0","chain_id":"gnoland-1","fee":{"amount":[],"gas":"0"},"memo":"","#,
         r#""msgs":[{"@type":"/auth.m_revoke_all_sessions","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"}],"sequence":"0"}"#,
     );
-    let r = parse(doc).unwrap();
+    assert_eq!(parse(doc).err(), Some(Error::InvalidCoins));
+    let paid = doc.replacen(
+        r#""amount":[]"#,
+        r#""amount":[{"amount":"1","denom":"ugnot"}]"#,
+        1,
+    );
+    // Nor does it have gas for its own bytes.
+    assert_eq!(parse(&paid).err(), Some(Error::InvalidNumber));
+    let paid = paid.replacen(r#""gas":"0""#, r#""gas":"1""#, 1);
+    let r = parse(&paid).unwrap();
     assert!(!r.off_chain);
     assert_eq!(
         fields(&r)[..3],
@@ -162,21 +172,30 @@ fn a_proof_is_one_message_and_nothing_else() {
         r#""from_address":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","#,
         r#""to_address":"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf"}"#
     );
-    assert!(
-        parse(&changed(msg, send)).is_ok(),
-        "the send alone is valid"
-    );
-    for msgs in [
-        format!("{msg},{msg}"),
-        format!("{msg},{send}"),
-        format!("{send},{msg}"),
+    // After a proof nothing follows. Before one, a transaction's message is
+    // refused for the fee a proof does not have.
+    for (msgs, err) in [
+        (format!("{msg},{msg}"), Error::InvalidValue),
+        (format!("{msg},{send}"), Error::InvalidValue),
+        (format!("{send},{msg}"), Error::InvalidCoins),
+        (send.to_string(), Error::InvalidCoins),
     ] {
-        assert_eq!(
-            parse(&changed(msg, &msgs)).err(),
-            Some(Error::InvalidValue),
-            "{msgs}"
-        );
+        assert_eq!(parse(&changed(msg, &msgs)).err(), Some(err), "{msgs}");
     }
+    // With a fee and gas the send is a transaction, and the proof after it
+    // is refused.
+    let paid = |msgs: &str| {
+        changed(msg, msgs).replacen(
+            r#""amount":[],"gas":"0""#,
+            r#""amount":[{"amount":"1","denom":"ugnot"}],"gas":"1""#,
+            1,
+        )
+    };
+    assert!(parse(&paid(send)).is_ok(), "the send alone is valid");
+    assert_eq!(
+        parse(&paid(&format!("{send},{msg}"))).err(),
+        Some(Error::InvalidValue)
+    );
     expect_err(msg, "", Error::MissingKey);
 }
 
@@ -202,9 +221,15 @@ fn the_message_has_exactly_its_shape() {
     expect_err(
         r#""type":"sign/MsgSignData","#,
         r#""@type":"/auth.m_revoke_all_sessions","type":"sign/MsgSignData","#,
-        Error::UnknownKey,
+        Error::InvalidCoins,
     );
     expect_err(r#""type":"sign/MsgSignData","#, "", Error::UnknownKey);
+    // Nor does a proof's message take a transaction's tag after its own.
+    expect_err(
+        r#""type":"sign/MsgSignData","#,
+        r#""type":"sign/MsgSignData","@type":"/bank.MsgSend","#,
+        Error::UnknownKey,
+    );
     expect_err(
         r#"{"type":"sign/MsgSignData","value":{"#,
         r#"{"value":{"type":"sign/MsgSignData","#,
@@ -372,6 +397,8 @@ fn origin_is_written_as_a_browser_writes_it() {
     // The same lists as gno's TestSignDataPayload_Origin.
     let longest = format!("https://{}", "a".repeat(63) + &".a".repeat(90) + ".land");
     assert_eq!(longest.len(), 256);
+    let one_too_long = format!("{longest}s");
+    assert_eq!(one_too_long.len(), 257);
     for valid in [
         "https://gno.land",
         "https://xn--bcher-kva.example",
@@ -394,6 +421,9 @@ fn origin_is_written_as_a_browser_writes_it() {
         "https://[1::]",
         "https://[::2:0:0:1]",
         "https://[1:0:0:2::3]",
+        // Of two runs of zeros as long, the first is the one written `::`.
+        "https://[1::2:0:0:3:4]",
+        "https://[::1:0:0:0:2]",
         "https://[1:2:3:4:5:6:7:8]",
         "https://[1:0:3:4:5:6:7:8]",
         "https://[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]",
@@ -411,6 +441,8 @@ fn origin_is_written_as_a_browser_writes_it() {
         "//gno.land",
         "HTTPS://gno.land",
         "https://Gno.land",
+        "https://[1:0:0:2::3:4]",
+        "https://[0:0:0:1::2]",
         "https://gno.land/",
         "https://gno.land/r/demo",
         "https://gno.land?x=1",
@@ -452,6 +484,10 @@ fn origin_is_written_as_a_browser_writes_it() {
         "https://[1::3:4:5:6:7:8]",
         "https://[1:2:3:4:5:6:7]",
         "https://[1:2:3:4:5:6:7:8:9]",
+        "https://[1:2:3:4:5:6:7:8::]",
+        "https://[::1:2:3:4:5:6:7:8]",
+        "https://[1:2:3:4::5:6:7:8]",
+        &one_too_long,
         "https://[1::2::3]",
         "https://[:1]",
         "https://[1:]",
@@ -488,15 +524,45 @@ fn origin_is_written_as_a_browser_writes_it() {
 }
 
 #[test]
+fn spaces_in_the_text_are_counted_on_screen() {
+    for (text, shown) in [
+        (" ", r"\x20"),
+        ("  ", r"\x20\x20"),
+        (r"  \nto you ", r"\x20\x20\nto you\x20"),
+        (r"a \n b", r"a\x20\n\x20b"),
+    ] {
+        let r = parse(&with_field("data", text)).unwrap();
+        assert_eq!(r.fields.last().unwrap().value, shown, "{text:?}");
+    }
+    // The widest text there is: every byte a space, four characters each.
+    let spaces = " ".repeat(MAX_VALUE_LEN);
+    let r = parse(&with_field("data", &spaces)).unwrap();
+    assert_eq!(
+        r.fields.last().unwrap().value,
+        r"\x20".repeat(MAX_VALUE_LEN)
+    );
+}
+
+#[test]
 fn the_text_is_shown_whole_or_refused() {
-    let r = parse(&with_field("data", &"a".repeat(MAX_VALUE_LEN))).unwrap();
-    assert_eq!(r.fields.last().unwrap().value.len(), MAX_VALUE_LEN);
+    // Each text ends in characters found nowhere else in it, so a review that
+    // lost or altered its tail would not match.
+    assert_eq!(MAX_VALUE_LEN, 512);
+    let ascii = format!("{}<END", "a".repeat(MAX_VALUE_LEN - 4));
+    let r = parse(&with_field("data", &ascii.replace('<', "\\u003c"))).unwrap();
+    assert_eq!(r.fields.last().unwrap().name, "Message");
+    assert_eq!(r.fields.last().unwrap().value, ascii);
     assert_eq!(
         parse(&with_field("data", &"a".repeat(MAX_VALUE_LEN + 1))).err(),
         Some(Error::ValueTooLong)
     );
-    // The longest text at its widest on screen still fits the review.
-    let wide = "é".repeat(MAX_VALUE_LEN / 2);
+
+    // The longest text at its widest on screen still fits the review: four
+    // displayed characters for each byte of a non-ASCII character.
+    let wide = format!("{}ü", "é".repeat(MAX_VALUE_LEN / 2 - 1));
+    assert_eq!(wide.len(), MAX_VALUE_LEN);
     let r = parse(&with_field("data", &wide)).unwrap();
-    assert_eq!(r.fields.last().unwrap().value.len(), MAX_VALUE_LEN * 4);
+    let expected = format!("{}\\xc3\\xbc", "\\xc3\\xa9".repeat(MAX_VALUE_LEN / 2 - 1));
+    assert_eq!(expected.len(), 4 * MAX_VALUE_LEN);
+    assert_eq!(r.fields.last().unwrap().value, expected);
 }

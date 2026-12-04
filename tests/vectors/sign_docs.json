@@ -3,6 +3,24 @@
   "path": "44'/118'/0'/0/0",
   "pubkey": "026785bcec7c2441f8fbf40e1ba9f01028a26eadea29b7f5b3f3fc31d2c7b8dd3a",
   "address": "g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf",
+  "accounts": [
+    {
+      "path": "44'/118'/1'/0/2",
+      "pubkey": "024f76ff74e2cf6a72f319c778f90af8d91e24629cc7a19be0db6232a481a364b5",
+      "address": "g1gwgv8y8hfq9038c8gygkerwqdezqekrvy29k0y"
+    },
+    {
+      "path": "44'/118'/2'/0/1",
+      "pubkey": "027af04ac3a15ac2adad8da55f92c48a6421a52c8edcb5bc34faf844a5bd1f87e9",
+      "address": "g1zvk9pjmxsuc38dyxaz7eennv9g6nneyra3dty3"
+    },
+    {
+      "path": "44'/118'/2147483647'/0/2147483647",
+      "pubkey": "027431b8b6bfe9ed1e25f949c61e8011e2e03e81ab722f3ccbd3bc07de9f5c180e",
+      "address": "g1ya4t0ar5zf6a6q8uyuqsrt6as3jp5z0kxfh3pk"
+    }
+  ],
+  "session_key_address": "g122jlf685ds9yml0wc59c5ufc660pfeccq89tlk",
   "vectors": [
     {
       "name": "send",
@@ -10,14 +28,14 @@
       "signature": "5a8f1fc68e83d7fe73b0b42a52a7a52ea6098e69d4a5994e1ae6b59f8eeb2f622fedec44539214db624ab0ac0227716d2fd91bb22297a89db253983dcdcb6da4"
     },
     {
-      "name": "send_zero_fee_memo",
-      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[],\"gas\":\"100000\"},\"memo\":\"thanks\",\"msgs\":[{\"@type\":\"/bank.MsgSend\",\"amount\":\"1ugnot\",\"from_address\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"to_address\":\"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5\"}],\"sequence\":\"3\"}",
-      "signature": "05cb86abeaeec8ea4b8d93e7178ba21fd12718ab827f53e61df8e0e53ce59ab71df192a3b0172c5431eccd2f5077f2b07ce68f0122e66fc8962aeb66ac350bbd"
+      "name": "send_memo",
+      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[{\"amount\":\"1000\",\"denom\":\"ugnot\"}],\"gas\":\"100000\"},\"memo\":\"thanks\",\"msgs\":[{\"@type\":\"/bank.MsgSend\",\"amount\":\"1ugnot\",\"from_address\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"to_address\":\"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5\"}],\"sequence\":\"3\"}",
+      "signature": "b40c33ae039bae481b7db429b492f9ab3df1d8b4bf562284a9c1fb509da86a161d42d1d0695b47bf4953ab64b3b5a567bf7eac0a720cc89b74cc4be87e176e18"
     },
     {
       "name": "memo_escapes",
-      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[],\"gas\":\"100000\"},\"memo\":\"q\\\"b\\\\ \\b\\t\\n\\f\\r \\u0000\\u001f  \\u003ca\\u0026b\\u003e \\u2028\\u2029 é😀 �\",\"msgs\":[{\"@type\":\"/bank.MsgSend\",\"amount\":\"1ugnot\",\"from_address\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"to_address\":\"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5\"}],\"sequence\":\"3\"}",
-      "signature": "75cb15dea4dbfeb202128a5beb08c33cbec84ad9d2405abd8e2a422706b7213020144b7476084eacf0ca267c37dae8a2711c72dc08b4eb11c12accff1a42f734"
+      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[{\"amount\":\"1000\",\"denom\":\"ugnot\"}],\"gas\":\"100000\"},\"memo\":\"q\\\"b\\\\ \\b\\t\\n\\f\\r \\u0000\\u001f  \\u003ca\\u0026b\\u003e \\u2028\\u2029 é😀 �\",\"msgs\":[{\"@type\":\"/bank.MsgSend\",\"amount\":\"1ugnot\",\"from_address\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"to_address\":\"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5\"}],\"sequence\":\"3\"}",
+      "signature": "b2b89726f2dc42d69bbc9c97f312a76e60076ecc4b11d0cfc4376724e1cce10a484ac011f903e1bb061b5f7e270d3d9d2d41e273f148805f78ed8046f75952b9"
     },
     {
       "name": "call",
@@ -76,8 +94,8 @@
     },
     {
       "name": "run",
-      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[{\"amount\":\"5000000\",\"denom\":\"ugnot\"}],\"gas\":\"5000000\"},\"memo\":\"\",\"msgs\":[{\"@type\":\"/vm.m_run\",\"caller\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"max_deposit\":\"\",\"package\":{\"files\":[{\"body\":\"package main\\n\\nfunc main() { println(\\\"hi\\\") }\\n\",\"name\":\"main.gno\"}],\"name\":\"main\",\"path\":\"gno.land/e/g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf/run\",\"type\":{\"@type\":\"/gno.MemPackageType\",\"value\":\"MPUserProd\"}},\"send\":\"\"}],\"sequence\":\"3\"}",
-      "signature": "c46fd604a2340055cd1cde0a0a9f4d800ea137a0703c5555a980a6e15ff218b45c8fac31c14aea18f59d10b8edf0379d966805900f5a3bade7ca5a94fd166274"
+      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[{\"amount\":\"5000000\",\"denom\":\"ugnot\"}],\"gas\":\"5000000\"},\"memo\":\"\",\"msgs\":[{\"@type\":\"/vm.m_run\",\"caller\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"max_deposit\":\"\",\"package\":{\"files\":[{\"body\":\"package main\\n\\nfunc main() { println(\\\"hi\\\") }\\n\",\"name\":\"main.gno\"}],\"name\":\"main\",\"path\":\"gno.land/e/g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf/run\",\"type\":{\"@type\":\"/gno.MemPackageType\",\"value\":\"MPUserProd\"}},\"send\":\"1000000ugnot\"}],\"sequence\":\"3\"}",
+      "signature": "a71b05c92a04d7570cad0c646ffa01eace2440c52d7716ee1eb7ff3d4fff33c227240b982712100ac91c690254527c5d37e0293941e8414b664578d4e3ea210b"
     },
     {
       "name": "run_max_send",
@@ -86,8 +104,8 @@
     },
     {
       "name": "addpkg_highlights",
-      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[{\"amount\":\"5000000\",\"denom\":\"ugnot\"}],\"gas\":\"5000000\"},\"memo\":\"\",\"msgs\":[{\"@type\":\"/vm.m_addpkg\",\"creator\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"max_deposit\":\"\",\"package\":{\"files\":[{\"body\":\"Tips go to g1cp40l329cp2w8xzgr5v8u2r7nxmjxgq6k0da9d. Don't \\\"import\\\" this.\\n\",\"name\":\"README.md\"},{\"body\":\"module = \\\"gno.land/r/demo/tipjar\\\"\\ngno = \\\"0.9\\\"\\n\",\"name\":\"gnomod.toml\"},{\"body\":\"package tipjar\\n\\nimport \\\"strings\\\"\\n\\nfunc Render(_ string) string { return strings.Repeat(\\\"*\\\", 3) }\\n\",\"name\":\"render.gno\"},{\"body\":\"package tipjar\\n\\nimport (\\n\\t\\\"chain/banker\\\"\\n\\t\\\"chain/runtime\\\"\\n\\n\\tufmt \\\"gno.land/p/nt/ufmt\\\"\\n)\\n\\n// Formerly paid to g1cp40l329cp2w8xzgr5v8u2r7nxmjxgq6k0da9d.\\nconst treasurer = address(\\\"g1jvelajgq7ue8ns4zjj32xvxwkazww89rf6cwuc\\\")\\n\\nvar admin = address(`g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf`)\\n\\n/* quote: ' */ var quote = '\\\"'\\n\\nfunc Withdraw(cur realm) string {\\n\\tif runtime.PreviousRealm().Address() != admin {\\n\\t\\tpanic(\\\"admin only\\\")\\n\\t}\\n\\tb := banker.NewBanker(banker.BankerTypeRealmSend)\\n\\tb.SendCoins(runtime.CurrentRealm().Address(), treasurer, b.GetCoins(runtime.CurrentRealm().Address()))\\n\\treturn ufmt.Sprintf(\\\"%c\\\", quote)\\n}\\n\",\"name\":\"tipjar.gno\"},{\"body\":\"package tipjar\\n\\nimport \\\"testing\\\"\\n\\nvar alice = address(\\\"g1cp40l329cp2w8xzgr5v8u2r7nxmjxgq6k0da9d\\\")\\n\\nfunc TestRender(t *testing.T) {}\\n\",\"name\":\"tipjar_test.gno\"}],\"name\":\"tipjar\",\"path\":\"gno.land/r/demo/tipjar\",\"type\":{\"@type\":\"/gno.MemPackageType\",\"value\":\"MPUserProd\"}},\"send\":\"1000000ugnot\"}],\"sequence\":\"3\"}",
-      "signature": "9223ae716ec72d73439c8276740c15856dcfce34490b4845d892b8c55fc301a009795804af15b9d1f1285dec7be1e8a7c6d972231c5e8178bc4b67156feed5da"
+      "sign_bytes": "{\"account_number\":\"7\",\"chain_id\":\"test-chain\",\"fee\":{\"amount\":[{\"amount\":\"5000000\",\"denom\":\"ugnot\"}],\"gas\":\"5000000\"},\"memo\":\"\",\"msgs\":[{\"@type\":\"/vm.m_addpkg\",\"creator\":\"g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf\",\"max_deposit\":\"\",\"package\":{\"files\":[{\"body\":\"Tips go to g1cp40l329cp2w8xzgr5v8u2r7nxmjxgq6k0da9d. Don't \\\"import\\\" this.\\n\",\"name\":\"README.md\"},{\"body\":\"module = \\\"gno.land/r/demo/tipjar\\\"\\ngno = \\\"0.9\\\"\\n\",\"name\":\"gnomod.toml\"},{\"body\":\"package tipjar\\n\\nimport \\\"strings\\\"\\n\\nfunc Render(_ string) string { return strings.Repeat(\\\"*\\\", 3) }\\n\",\"name\":\"render.gno\"},{\"body\":\"package tipjar\\n\\nimport (\\n\\t\\\"chain/banker\\\"\\n\\t\\\"chain/runtime\\\"\\n\\n\\tufmt \\\"gno.land/p/nt/ufmt/v0\\\"\\n)\\n\\n// Formerly paid to g1cp40l329cp2w8xzgr5v8u2r7nxmjxgq6k0da9d.\\nconst treasurer = address(\\\"g1jvelajgq7ue8ns4zjj32xvxwkazww89rf6cwuc\\\")\\n\\nvar admin = address(`g1lw3n03x3zcqgxncq866pl8np5spd2kpdy7x0vf`)\\n\\n/* quote: ' */ var quote = '\\\"'\\n\\nfunc Withdraw(cur realm) string {\\n\\tif cur.Previous().Address() != admin {\\n\\t\\tpanic(\\\"admin only\\\")\\n\\t}\\n\\tb := banker.NewBanker(banker.BankerTypeRealmSend, cur)\\n\\tb.SendCoins(cur.Address(), treasurer, b.GetCoins(cur.Address()))\\n\\treturn ufmt.Sprintf(\\\"%c on %s\\\", quote, runtime.ChainID())\\n}\\n\",\"name\":\"tipjar.gno\"},{\"body\":\"package tipjar\\n\\nimport \\\"testing\\\"\\n\\nvar alice = address(\\\"g1cp40l329cp2w8xzgr5v8u2r7nxmjxgq6k0da9d\\\")\\n\\nfunc TestRender(t *testing.T) {}\\n\",\"name\":\"tipjar_test.gno\"}],\"name\":\"tipjar\",\"path\":\"gno.land/r/demo/tipjar\",\"type\":{\"@type\":\"/gno.MemPackageType\",\"value\":\"MPUserProd\"}},\"send\":\"1000000ugnot\"}],\"sequence\":\"3\"}",
+      "signature": "f075a8082441b0c51702888c651fa727a8240c9b720b5f73bf2d2d0534a74bc10312256f0d1d65054ce6658410540622bf3b0338a13a1083890c2e88caf05eda"
     },
     {
       "name": "addpkg_limits",

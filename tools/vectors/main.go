@@ -93,12 +93,24 @@ const cosmjsSignDataPayload = `{"account_number":"0","chain_id":"gnoland-1","fee
 	`"msgs":[{"type":"sign/MsgSignData","value":{"data":"Sign in to \u003cgno.land\u003e \u0026 \"Gnoland\"\npath: C:\\gno\nnonce: 9UQVko4o",` +
 	`"origin":"https://gno.land","purpose":"auth/SignIn","signer":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"}}],"sequence":"0"}`
 
+// account is a key gno derives from the mnemonic, for the device to match.
+type account struct {
+	Path    string `json:"path"`
+	PubKey  string `json:"pubkey"`
+	Address string `json:"address"`
+}
+
 type output struct {
-	Mnemonic string   `json:"mnemonic"`
-	Path     string   `json:"path"`
-	PubKey   string   `json:"pubkey"`
-	Address  string   `json:"address"`
-	Vectors  []vector `json:"vectors"`
+	Mnemonic string `json:"mnemonic"`
+	Path     string `json:"path"`
+	PubKey   string `json:"pubkey"`
+	Address  string `json:"address"`
+	// Accounts are other paths of the same mnemonic, with distinct account
+	// and index numbers so that swapping the two is caught.
+	Accounts []account `json:"accounts"`
+	// SessionKeyAddress is the address of the key the session vectors delegate to.
+	SessionKeyAddress string   `json:"session_key_address"`
+	Vectors           []vector `json:"vectors"`
 }
 
 func main() {
@@ -134,14 +146,14 @@ func main() {
 			{Name: "README.md", Body: "Tips go to " + retired.String() + ". Don't \"import\" this.\n"},
 			{Name: "gnomod.toml", Body: "module = \"gno.land/r/demo/tipjar\"\ngno = \"0.9\"\n"},
 			{Name: "render.gno", Body: "package tipjar\n\nimport \"strings\"\n\nfunc Render(_ string) string { return strings.Repeat(\"*\", 3) }\n"},
-			{Name: "tipjar.gno", Body: "package tipjar\n\nimport (\n\t\"chain/banker\"\n\t\"chain/runtime\"\n\n\tufmt \"gno.land/p/nt/ufmt\"\n)\n\n" +
+			{Name: "tipjar.gno", Body: "package tipjar\n\nimport (\n\t\"chain/banker\"\n\t\"chain/runtime\"\n\n\tufmt \"gno.land/p/nt/ufmt/v0\"\n)\n\n" +
 				"// Formerly paid to " + retired.String() + ".\n" +
 				"const treasurer = address(\"" + treasurer.String() + "\")\n\n" +
 				"var admin = address(`" + signer.String() + "`)\n\n" +
 				"/* quote: ' */ var quote = '\"'\n\n" +
-				"func Withdraw(cur realm) string {\n\tif runtime.PreviousRealm().Address() != admin {\n\t\tpanic(\"admin only\")\n\t}\n" +
-				"\tb := banker.NewBanker(banker.BankerTypeRealmSend)\n\tb.SendCoins(runtime.CurrentRealm().Address(), treasurer, b.GetCoins(runtime.CurrentRealm().Address()))\n" +
-				"\treturn ufmt.Sprintf(\"%c\", quote)\n}\n"},
+				"func Withdraw(cur realm) string {\n\tif cur.Previous().Address() != admin {\n\t\tpanic(\"admin only\")\n\t}\n" +
+				"\tb := banker.NewBanker(banker.BankerTypeRealmSend, cur)\n\tb.SendCoins(cur.Address(), treasurer, b.GetCoins(cur.Address()))\n" +
+				"\treturn ufmt.Sprintf(\"%c on %s\", quote, runtime.ChainID())\n}\n"},
 			{Name: "tipjar_test.gno", Body: "package tipjar\n\nimport \"testing\"\n\nvar alice = address(\"" + retired.String() + "\")\n\nfunc TestRender(t *testing.T) {}\n"},
 		},
 		Type: gno.MPUserProd,
@@ -189,12 +201,12 @@ func main() {
 		{"send", std.NewFee(100000, std.NewCoin("ugnot", 1000)), "", []std.Msg{
 			bank.MsgSend{FromAddress: signer, ToAddress: other, Amount: ugnot(1234567)},
 		}},
-		{"send_zero_fee_memo", std.NewFee(100000, std.Coin{}), "thanks", []std.Msg{
+		{"send_memo", std.NewFee(100000, std.NewCoin("ugnot", 1000)), "thanks", []std.Msg{
 			bank.MsgSend{FromAddress: signer, ToAddress: other, Amount: ugnot(1)},
 		}},
 		// Every class of character Go's JSON encoder escapes, plus raw
 		// Unicode. gno refuses a payload holding invalid UTF-8.
-		{"memo_escapes", std.NewFee(100000, std.Coin{}), "q\"b\\ \b\t\n\f\r \x00\x1f \x7f <a&b> \u2028\u2029 é😀 \ufffd", []std.Msg{
+		{"memo_escapes", std.NewFee(100000, std.NewCoin("ugnot", 1000)), "q\"b\\ \b\t\n\f\r \x00\x1f \x7f <a&b> \u2028\u2029 é😀 \ufffd", []std.Msg{
 			bank.MsgSend{FromAddress: signer, ToAddress: other, Amount: ugnot(1)},
 		}},
 		{"call", std.NewFee(2000000, std.NewCoin("ugnot", 1000000)), "", []std.Msg{
@@ -232,7 +244,7 @@ func main() {
 			vm.MsgAddPackage{Creator: signer, Package: pkg, MaxDeposit: ugnot(10000000)},
 		}},
 		{"run", std.NewFee(5000000, std.NewCoin("ugnot", 5000000)), "", []std.Msg{
-			vm.MsgRun{Caller: signer, Package: run},
+			vm.MsgRun{Caller: signer, Package: run, Send: ugnot(1000000)},
 		}},
 		{"run_max_send", std.NewFee(5000000, std.NewCoin("ugnot", 5000000)), "", []std.Msg{
 			vm.MsgRun{Caller: signer, Package: run, MaxSend: ugnot(250000)},
@@ -246,10 +258,19 @@ func main() {
 	}
 
 	out := output{
-		Mnemonic: speculosMnemonic,
-		Path:     derivationPath,
-		PubKey:   hex.EncodeToString(pub[:]),
-		Address:  signer.String(),
+		Mnemonic:          speculosMnemonic,
+		Path:              derivationPath,
+		PubKey:            hex.EncodeToString(pub[:]),
+		Address:           signer.String(),
+		SessionKeyAddress: sessionKey.Address().String(),
+	}
+	for _, path := range []string{"44'/118'/1'/0/2", "44'/118'/2'/0/1", "44'/118'/2147483647'/0/2147483647"} {
+		derived, err := hd.DerivePrivateKeyForPath(master, chainCode, path)
+		if err != nil {
+			panic(err)
+		}
+		p := secp256k1.PrivKeySecp256k1(derived).PubKey().(secp256k1.PubKeySecp256k1)
+		out.Accounts = append(out.Accounts, account{path, hex.EncodeToString(p[:]), p.Address().String()})
 	}
 	for _, c := range cases {
 		bz, err := std.GetSignaturePayload(std.SignDoc{

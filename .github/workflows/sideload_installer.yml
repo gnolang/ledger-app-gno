@@ -6,8 +6,8 @@ name: Build the sideload installer
 #
 # Where the installers are published:
 # - Release tag (called from release.yml): attached to that GitHub release.
-# - Manual run on any branch: rolling pre-release `build-<branch>`, replaced on each run and deleted by
-#   sideload_cleanup.yml when the branch is deleted.
+# - Manual run on any branch: a pre-release of its own, `build-<branch>-<run>-<attempt>`. Nothing
+#   replaces or deletes it; maintainers remove old ones by hand.
 
 on:
   workflow_call:
@@ -46,6 +46,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
           REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           official=false
           if [ -n "${RELEASE_TAG}" ]; then
@@ -54,9 +55,22 @@ jobs:
             official=true
             publish_tag="${RELEASE_TAG}"
           else
+            # A development build is of a branch, whose name the bundle
+            # records: printable ASCII, and short enough for that field.
+            if [[ "${REF_TYPE}" != "branch" ]]; then
+              echo "::error::run this workflow on a branch, not on a ${REF_TYPE}" >&2
+              exit 1
+            fi
+            if ! LC_ALL=C grep -qxE '[ -~]{1,248}' <<< "${REF_NAME}"; then
+              echo "::error::the branch name must be 1 to 248 printable ASCII characters" >&2
+              exit 1
+            fi
             build_sha="${GITHUB_SHA}"
             source_ref="branch ${REF_NAME}"
-            publish_tag="build-$(printf '%s' "${REF_NAME}" | tr -c 'A-Za-z0-9._-' '-')"
+            # A tag of its own for every run: a development build replaces
+            # nothing and no workflow deletes one. The publishing job adds
+            # its attempt number.
+            publish_tag="build-$(printf '%s' "${REF_NAME}" | tr -c 'A-Za-z0-9._-' '-')-${GITHUB_RUN_NUMBER}"
           fi
           {
             echo "build_sha=${build_sha}"
@@ -124,6 +138,8 @@ jobs:
   installer:
     name: Build installer (${{ matrix.suffix }})
     needs: bundle
+    # Stated, so that a skipped build_application upstream does not skip this.
+    if: ${{ !cancelled() && needs.bundle.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -175,10 +191,8 @@ jobs:
   publish:
     name: Publish installers
     needs: [context, installer]
+    if: ${{ !cancelled() && needs.context.result == 'success' && needs.installer.result == 'success' }}
     runs-on: ubuntu-latest
-    # Serialize runs targeting the same pre-release, which is deleted and recreated.
-    concurrency:
-      group: sideload-publish-${{ needs.context.outputs.publish_tag }}
     permissions:
       contents: write
       id-token: write
@@ -209,23 +223,25 @@ jobs:
         if: ${{ needs.context.outputs.official == 'true' }}
         run: gh release upload "${PUBLISH_TAG}" installers/* --clobber --repo "${GITHUB_REPOSITORY}"
 
-      - name: Replace development pre-release
+      - name: Publish development pre-release
         if: ${{ needs.context.outputs.official != 'true' }}
         run: |
-          if gh release view "${PUBLISH_TAG}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
-            gh release delete "${PUBLISH_TAG}" --cleanup-tag --yes --repo "${GITHUB_REPOSITORY}"
-          fi
+          tag="${PUBLISH_TAG}-${GITHUB_RUN_ATTEMPT}"
+          # Creating the tag fails if the name is taken, so the release below
+          # is never attached to a tag someone else made.
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${tag}" -f sha="${BUILD_SHA}" --silent
           cat > notes.md <<EOF
           > [!WARNING]
           > **Development build, not an official release.** Built from ${SOURCE_REF} at commit ${BUILD_SHA}.
           > It may contain unfinished, untested or unreviewed code: install it on a test device only.
 
           Download the installer for your computer below and follow [the instructions](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${BUILD_SHA}/tools/sideload/README.md).
-          This pre-release is replaced on every new build of ${SOURCE_REF}.
+          Later builds of ${SOURCE_REF} are published separately; this one stays until someone deletes it.
           EOF
-          gh release create "${PUBLISH_TAG}" installers/* \
+          gh release create "${tag}" installers/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --target "${BUILD_SHA}" \
+            --verify-tag \
             --prerelease --latest=false \
             --title "Development build: ${SOURCE_REF}" \
             --notes-file notes.md

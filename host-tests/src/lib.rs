@@ -11,6 +11,17 @@ pub mod tx;
 #[path = "../../src/sig.rs"]
 pub mod sig;
 
+#[path = "../../src/bip32.rs"]
+pub mod bip32;
+
+/// The two statuses the path parser returns, standing in for the device's
+/// status words, which come with the SDK.
+#[derive(Debug, PartialEq)]
+pub enum AppSW {
+    InvalidPath,
+    WrongApduLength,
+}
+
 use sha2::Digest;
 
 pub struct HostSha256(sha2::Sha256);

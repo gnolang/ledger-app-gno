@@ -68,11 +68,13 @@ const BOUND: usize = 24 * 1024;
 #[test]
 fn a_large_package_streams_without_buffering() {
     let _serial = SERIAL.lock().unwrap();
-    let (signer, doc) = vector("run");
-    let doc = doc.replace(
+    let (signer, small) = vector("run");
+    let doc = small.replace(
         "\"body\":\"package main",
         &format!("\"body\":\"// {}\\npackage main", "a".repeat(200_000)),
     );
+    // The comment went in, once: its bytes and those of "// " and "\n".
+    assert_eq!(doc.len(), small.len() + 200_005);
     let (result, peak) = measure(&signer, doc.as_bytes());
     result.unwrap();
     assert!(peak < BOUND, "peak {peak}");
@@ -90,20 +92,60 @@ fn hostile_payloads_are_refused_within_bounded_memory() {
     assert_eq!(result, Err(Error::InvalidCoins));
     assert!(peak < BOUND, "fee peak {peak}");
 
-    // Long file names that escape to four times their size.
+    // File names at their longest.
     let (signer, addpkg) = vector("addpkg");
     let start = addpkg.find("\"files\":[").unwrap() + "\"files\":[".len();
     let end = addpkg.find("],\"name\":\"hello\"").unwrap();
+    const LONGEST: usize = 256;
     let files: Vec<String> = (0..64)
         .map(|i| {
-            format!(
-                "{{\"body\":\"package hello\\n\",\"name\":\"{}f{i:02}.gno\"}}",
-                "\\u0001".repeat(240)
-            )
+            let suffix = format!("f{i:02}.gno");
+            let name = format!("{}{suffix}", "a".repeat(LONGEST - suffix.len()));
+            assert_eq!(name.len(), LONGEST);
+            format!("{{\"body\":\"package hello\\n\",\"name\":\"{name}\"}}")
         })
         .collect();
     let doc = format!("{}{}{}", &addpkg[..start], files.join(","), &addpkg[end..]);
     let (result, peak) = measure(&signer, doc.as_bytes());
     assert_eq!(result, Err(Error::ReviewTooLarge));
     assert!(peak < BOUND, "file name peak {peak}");
+}
+
+#[test]
+fn a_file_that_overflows_the_review_is_refused_before_it_is_kept() {
+    let _serial = SERIAL.lock().unwrap();
+    // A memo that takes two thirds of the review, then a last file whose
+    // sixteen imports do not fit in what is left.
+    let (signer, doc) = vector("addpkg");
+    let doc = doc.replace(
+        "\"memo\":\"\"",
+        &format!("\"memo\":\"{}\"", "é".repeat(256)),
+    );
+    let imports: String = (0..16)
+        .map(|i| {
+            format!(
+                "import \\\"gno.land/p/demo/{}/n{i:02}\\\"\\n",
+                "x".repeat(100)
+            )
+        })
+        .collect();
+    let last = format!("{{\"body\":\"package hello\\n{imports}\",\"name\":\"zz_last.gno\"}}");
+    let end = doc.find("],\"name\":\"hello\"").unwrap();
+    let with_last = format!("{},{}{}", &doc[..end], last, &doc[end..]);
+    let (result, peak) = measure(&signer, with_last.as_bytes());
+    assert_eq!(result, Err(Error::ReviewTooLarge));
+    assert!(peak < BOUND, "peak {peak}");
+    // The refusal comes as the file's name closes. Up to the byte before,
+    // the scanner alone holds the imports; listing them would copy them.
+    let closes = with_last.find("zz_last.gno\"").unwrap() + "zz_last.gno".len();
+    let (held, before) = measure(&signer, &with_last.as_bytes()[..closes]);
+    assert_eq!(held, Err(Error::Truncated));
+    const IMPORTS: usize = 16 * 100;
+    assert!(peak < before + IMPORTS / 2, "{before} then {peak}");
+    // Without the memo the same file is listed, so it is the budget that
+    // refused it.
+    let (signer, plain) = vector("addpkg");
+    let end = plain.find("],\"name\":\"hello\"").unwrap();
+    let plain = format!("{},{}{}", &plain[..end], last, &plain[end..]);
+    assert_eq!(measure(&signer, plain.as_bytes()).0, Ok(()));
 }

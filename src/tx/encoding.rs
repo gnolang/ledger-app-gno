@@ -3,6 +3,7 @@
 use alloc::string::String;
 use core::fmt::Write;
 
+use super::rules::MAX_DENOM_LEN;
 use super::Error;
 
 pub const ADDRESS_HRP: &str = "g";
@@ -51,17 +52,20 @@ fn address_to_u5(addr: &[u8; 20]) -> [u8; 32] {
     out
 }
 
-/// Encodes a 20-byte account address as `g1...`.
-pub fn encode_address(addr: &[u8; 20]) -> [u8; ADDRESS_LEN] {
-    let data = address_to_u5(addr);
+/// The final constant of a bech32 checksum, and of a bech32m one.
+const BECH32_CONST: u32 = 1;
+const BECH32M_CONST: u32 = 0x2bc8_30a3;
+
+/// Spells 32 five-bit values as a `g1...` address with a bech32 checksum.
+fn address_from_u5(data: &[u8; 32]) -> [u8; ADDRESS_LEN] {
     let mut chk = bech32_hrp_checksum_state(ADDRESS_HRP.as_bytes());
-    for &d in &data {
+    for &d in data {
         chk = bech32_polymod_step(chk, d);
     }
     for _ in 0..6 {
         chk = bech32_polymod_step(chk, 0);
     }
-    chk ^= 1;
+    chk ^= BECH32_CONST;
 
     let mut out = [0u8; ADDRESS_LEN];
     out[0] = b'g';
@@ -75,28 +79,52 @@ pub fn encode_address(addr: &[u8; 20]) -> [u8; ADDRESS_LEN] {
     out
 }
 
-/// Checks that `s` is a lowercase `g1...` address with a valid checksum.
-///
-/// Uppercase is valid bech32, but gno renders addresses in lowercase, and
-/// accepting both would let two different sign docs display identically.
-pub fn validate_address(s: &[u8]) -> Result<(), Error> {
+/// Encodes a 20-byte account address as `g1...`.
+pub fn encode_address(addr: &[u8; 20]) -> [u8; ADDRESS_LEN] {
+    address_from_u5(&address_to_u5(addr))
+}
+
+/// Reads a lowercase `g1...` string: its 32 five-bit values and what its
+/// checksum leaves, which names the checksum's kind.
+fn read_address(s: &[u8]) -> Result<([u8; 32], u32), Error> {
     if s.len() != ADDRESS_LEN || &s[..2] != b"g1" {
         return Err(Error::InvalidAddress);
     }
     let mut chk = bech32_hrp_checksum_state(ADDRESS_HRP.as_bytes());
-    let mut data = [0u8; ADDRESS_LEN - 2];
-    for (d, &c) in data.iter_mut().zip(&s[2..]) {
-        *d = BECH32_CHARSET
+    let mut data = [0u8; 32];
+    for (i, &c) in s[2..].iter().enumerate() {
+        let d = BECH32_CHARSET
             .iter()
             .position(|&x| x == c)
             .ok_or(Error::InvalidAddress)? as u8;
-        chk = bech32_polymod_step(chk, *d);
+        chk = bech32_polymod_step(chk, d);
+        if let Some(slot) = data.get_mut(i) {
+            *slot = d;
+        }
     }
-    if chk != 1 {
-        return Err(Error::InvalidAddress);
-    }
+    Ok((data, chk))
+}
+
+/// Checks that `s` is a lowercase `g1...` address with a valid checksum.
+///
+/// Uppercase is valid bech32, but gno renders addresses in lowercase, and
+/// accepting both would let two different sign docs display identically.
+/// The same goes for a bech32m checksum, which gno never writes.
+pub fn validate_address(s: &[u8]) -> Result<(), Error> {
     // 32 five-bit groups carry 160 bits exactly, so there is no padding to check.
-    Ok(())
+    match read_address(s)? {
+        (_, BECH32_CONST) => Ok(()),
+        _ => Err(Error::InvalidAddress),
+    }
+}
+
+/// The address a lowercase `g1...` literal in source stands for, in the
+/// spelling gno writes. gno's decoder takes a bech32 or a bech32m checksum.
+pub fn literal_address(s: &[u8]) -> Option<[u8; ADDRESS_LEN]> {
+    match read_address(s).ok()? {
+        (data, BECH32_CONST | BECH32M_CONST) => Some(address_from_u5(&data)),
+        _ => None,
+    }
 }
 
 /// Decodes standard, padded base64 into `out`, which it must fill exactly.
@@ -172,15 +200,39 @@ pub fn parse_i64_nonneg(s: &[u8]) -> Result<u64, Error> {
 /// a realm-issued denom, which is why only the exact string `ugnot` is ever
 /// rendered as GNOT.
 fn valid_denom(d: &[u8]) -> bool {
-    d.len() >= 3
+    (3..=MAX_DENOM_LEN).contains(&d.len())
         && matches!(d[0], b'a'..=b'z' | b'/')
         && d[1..]
             .iter()
             .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b':' | b'/' | b'-'))
 }
 
+/// Measures text without storing it, so its review cost can be charged
+/// before it is rendered.
+struct Count(usize);
+
+impl Write for Count {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.0 += s.len();
+        Ok(())
+    }
+}
+
+/// The length [`write_amount`] renders to.
+pub fn amount_len(amount: u64, denom: &[u8]) -> Result<usize, Error> {
+    let mut count = Count(0);
+    write_amount(&mut count, amount, denom)?;
+    Ok(count.0)
+}
+
+/// The length [`format_coins`] renders to, `None` for the empty set.
+pub fn coins_len(s: &[u8]) -> Result<Option<usize>, Error> {
+    let mut count = Count(0);
+    Ok(write_coins(&mut count, s)?.then_some(count.0))
+}
+
 /// Appends `amount` of `denom` to `out`, rendering ugnot as GNOT.
-pub fn write_amount(out: &mut String, amount: u64, denom: &[u8]) -> Result<(), Error> {
+pub fn write_amount<W: Write>(out: &mut W, amount: u64, denom: &[u8]) -> Result<(), Error> {
     if !valid_denom(denom) {
         return Err(Error::InvalidCoins);
     }
@@ -220,16 +272,21 @@ pub fn parse_coin(coin: &[u8]) -> Result<(u64, &[u8]), Error> {
     Ok((amount, &coin[split..]))
 }
 
-/// Renders a tm2 coins string (`"1000ugnot,5foo"`, or `""`) for display.
+/// Renders a tm2 coins string (`"5foo,1000ugnot"`, or `""`) for display.
 ///
 /// Accepts only what tm2's `Coins.IsValid` accepts: positive amounts and
 /// strictly ascending denoms, hence no duplicates. Returns `None` for the
 /// empty set so callers can say what empty means for their field.
 pub fn format_coins(s: &[u8]) -> Result<Option<String>, Error> {
-    if s.is_empty() {
-        return Ok(None);
-    }
     let mut out = String::new();
+    Ok(write_coins(&mut out, s)?.then_some(out))
+}
+
+/// Writes what [`format_coins`] returns; false for the empty set.
+fn write_coins<W: Write>(out: &mut W, s: &[u8]) -> Result<bool, Error> {
+    if s.is_empty() {
+        return Ok(false);
+    }
     let mut prev: &[u8] = &[];
     for (i, coin) in s.split(|&c| c == b',').enumerate() {
         let (amount, denom) = parse_coin(coin)?;
@@ -237,12 +294,25 @@ pub fn format_coins(s: &[u8]) -> Result<Option<String>, Error> {
             if denom <= prev {
                 return Err(Error::InvalidCoins);
             }
-            out.push_str(", ");
+            out.write_str(", ").map_err(|_| Error::ReviewTooLarge)?;
         }
-        write_amount(&mut out, amount, denom)?;
+        write_amount(out, amount, denom)?;
         prev = denom;
     }
-    Ok(Some(out))
+    Ok(true)
+}
+
+/// The number of decimal digits of `n`.
+pub fn decimal_len(n: u64) -> usize {
+    let mut count = Count(0);
+    let _ = write!(count, "{}", n);
+    count.0
+}
+
+/// Whether a valid address is the all-zero one, which gno treats as missing.
+pub fn is_zero_address(s: &[u8]) -> bool {
+    // Bech32 writes a zero five-bit group as `q`.
+    s.len() == ADDRESS_LEN && s[2..ADDRESS_LEN - 6].iter().all(|&c| c == b'q')
 }
 
 /// Renders a unix timestamp as `YYYY-MM-DD HH:MM:SS UTC`.
@@ -273,17 +343,39 @@ pub fn format_utc(ts: u64) -> String {
     out
 }
 
+/// How a byte of a displayed value is shown.
+enum Shown {
+    Plain,
+    /// The backslash, doubled.
+    Doubled,
+    /// `\xNN`.
+    Hex,
+}
+
+const SPACE: u8 = b' ';
+
+/// A screen shows a space only between two other characters: at either end
+/// of a value, or after another space, it could not be counted.
+fn shown(bytes: &[u8], at: usize) -> Shown {
+    match bytes[at] {
+        b'\\' => Shown::Doubled,
+        SPACE if at == 0 || at + 1 == bytes.len() || bytes[at - 1] == SPACE => Shown::Hex,
+        0x20..=0x7e => Shown::Plain,
+        _ => Shown::Hex,
+    }
+}
+
 /// Renders arbitrary bytes as unambiguous printable ASCII.
 ///
-/// Anything outside printable ASCII is shown as `\xNN` and the backslash as
-/// `\\`, so no two distinct values display alike and the device font never
-/// meets a byte it cannot draw.
+/// Anything outside printable ASCII is shown as `\xNN`, as is a space the
+/// screen would not show, and the backslash as `\\`. No two distinct values
+/// display alike, and the device font never meets a byte it cannot draw.
 pub fn push_display(out: &mut String, bytes: &[u8]) {
-    for &b in bytes {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            0x20..=0x7e => out.push(b as char),
-            _ => {
+    for (at, &b) in bytes.iter().enumerate() {
+        match shown(bytes, at) {
+            Shown::Plain => out.push(b as char),
+            Shown::Doubled => out.push_str("\\\\"),
+            Shown::Hex => {
                 let _ = write!(out, "\\x{:02x}", b);
             }
         }
@@ -293,12 +385,11 @@ pub fn push_display(out: &mut String, bytes: &[u8]) {
 /// The length `push_display` renders `bytes` to, so it can be charged against
 /// the review budget before anything is allocated.
 pub fn display_len(bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .map(|&b| match b {
-            b'\\' => 2,
-            0x20..=0x7e => 1,
-            _ => 4,
+    (0..bytes.len())
+        .map(|at| match shown(bytes, at) {
+            Shown::Plain => 1,
+            Shown::Doubled => 2,
+            Shown::Hex => 4,
         })
         .sum()
 }

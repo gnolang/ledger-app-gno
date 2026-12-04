@@ -3,7 +3,9 @@ name: Host-side parser tests
 # The sign-doc parser in src/tx has no device dependency. host-tests compiles it
 # for the host and replays the payloads in tests/vectors, which tools/vectors
 # renders with upstream gno. The second job fails if those vectors drift from
-# what the pinned gno version produces.
+# what the pinned gno version produces, or if tools/fingerprint disagrees with
+# the fingerprints the parser shows for them. The third tests the script that
+# bundles the sideload installers.
 
 on:
   workflow_call:
@@ -36,6 +38,11 @@ jobs:
         working-directory: fuzz
       - run: cargo test
         working-directory: host-tests
+      # The fuzz oracles' own tests. The crate is built from a copy outside
+      # the tree, where the device's cargo config does not apply.
+      - run: |
+          tar --exclude=./host-tests/target -cf - ./src ./host-tests ./fuzz | tar -C "${RUNNER_TEMP}" -xf -
+          cd "${RUNNER_TEMP}/fuzz" && cargo test --lib
 
   vectors:
     name: Vectors match upstream gno
@@ -48,3 +55,14 @@ jobs:
       - run: go run . > ../../tests/vectors/sign_docs.json
         working-directory: tools/vectors
       - run: git diff --exit-code tests/vectors
+      # The host command users compare a package fingerprint with, checked
+      # against the fingerprints the device parser yields for the vectors.
+      - run: go vet ./... && go test ./...
+        working-directory: tools/fingerprint
+
+  sideload:
+    name: Installer bundle tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -m unittest discover -s tools/sideload -p "test_*.py"

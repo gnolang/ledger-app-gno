@@ -23,3 +23,5 @@ jobs:
     with:
       # Checksums, snapshots and gno-rendered payloads are not prose.
       skip_path: "./tools/vectors/go.sum,./tests/standalone/snapshots,./tests/vectors"
+      # gno's own name for the path element it reserves.
+      ignore_words_list: "filetests"

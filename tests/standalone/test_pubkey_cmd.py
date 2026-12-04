@@ -1,5 +1,7 @@
+import struct
+
 import pytest
-from application_client.gno_command_sender import Errors, GnoCommandSender
+from application_client.gno_command_sender import CLA, P1, P2, Errors, GnoCommandSender, InsType
 from application_client.gno_response_unpacker import unpack_get_public_key_response
 from application_client.utils import load_vectors
 from ragger.error import ExceptionRAPDU
@@ -17,14 +19,14 @@ def test_get_public_key_matches_gno(backend):
 
 
 def test_get_public_key_other_accounts(backend):
+    """Other accounts and indices, each as gno derives it. The account and
+    the index differ in every path, so swapping them would be caught."""
     client = GnoCommandSender(backend)
-    seen = set()
-    for path in ["m/44'/118'/1'/0/0", "m/44'/118'/0'/0/1", "m/44'/118'/2147483647'/0/2147483647"]:
-        pubkey, address = unpack_get_public_key_response(client.get_public_key(path).data)
-        assert pubkey[0] in (0x02, 0x03)
-        assert address.startswith("g1")
-        seen.add(address)
-    assert len(seen) == 3
+    assert len(VECTORS["accounts"]) == 3
+    for account in VECTORS["accounts"]:
+        pubkey, address = unpack_get_public_key_response(client.get_public_key("m/" + account["path"]).data)
+        assert pubkey.hex() == account["pubkey"]
+        assert address == account["address"]
 
 
 @pytest.mark.parametrize(
@@ -44,12 +46,49 @@ def test_get_public_key_rejects_foreign_paths(backend, path):
     assert e.value.status == Errors.SW_INVALID_PATH
 
 
-@pytest.mark.parametrize("path", ["m/44'/118'/0'/0", "m/44'/118'/0'/0/0/0"])
-def test_get_public_key_rejects_wrong_depth(backend, path):
-    client = GnoCommandSender(backend)
+HARDENED = 0x80000000
+PATH_COMPONENTS = [44 | HARDENED, 118 | HARDENED, HARDENED, 0, 0]
+
+
+def packed_path(count: int, components: list[int]) -> bytes:
+    """A derivation path as the app reads it, with its count byte set freely."""
+    return struct.pack(f">B{len(components)}I", count, *components)
+
+
+# The count byte and the number of components are checked apart: each case
+# has one of them right.
+WRONG_DEPTHS = [
+    packed_path(4, PATH_COMPONENTS[:4]),
+    packed_path(6, [*PATH_COMPONENTS, 0]),
+    packed_path(4, PATH_COMPONENTS),
+    packed_path(6, PATH_COMPONENTS),
+    packed_path(5, PATH_COMPONENTS[:4]),
+    packed_path(5, [*PATH_COMPONENTS, 0]),
+    packed_path(5, PATH_COMPONENTS) + b"\x00",
+    b"",
+]
+
+
+@pytest.mark.parametrize("data", WRONG_DEPTHS)
+def test_get_public_key_rejects_wrong_depth(backend, data):
     with pytest.raises(ExceptionRAPDU) as e:
-        client.get_public_key(path)
+        backend.exchange(cla=CLA, ins=InsType.GET_PUBLIC_KEY, p1=P1.PUBKEY_SILENT, data=data)
     assert e.value.status == Errors.SW_WRONG_APDU_LENGTH
+
+
+@pytest.mark.parametrize("data", WRONG_DEPTHS)
+def test_sign_rejects_wrong_depth(backend, data):
+    """The path chunk of SIGN_TX is read the same way."""
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(cla=CLA, ins=InsType.SIGN_TX, p1=P1.SIGN_TX_FIRST, p2=P2.SIGN_TX_MORE, data=data)
+    assert e.value.status == Errors.SW_WRONG_APDU_LENGTH
+
+
+def test_packed_path_is_the_clients(backend):
+    """The well-formed path these cases start from is the one the app accepts."""
+    response = backend.exchange(cla=CLA, ins=InsType.GET_PUBLIC_KEY, p1=P1.PUBKEY_SILENT, data=packed_path(5, PATH_COMPONENTS))
+    pubkey, _ = unpack_get_public_key_response(response.data)
+    assert pubkey.hex() == VECTORS["pubkey"]
 
 
 def test_get_public_key_confirm_accepted(backend, scenario_navigator):

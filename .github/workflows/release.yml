@@ -9,7 +9,8 @@ permissions:
 
 jobs:
   # A release is cut only from a commit whose tests pass in this very run,
-  # since the build takes the latest ledger_device_sdk.
+  # since the build takes the latest ledger_device_sdk. Ledger's release
+  # workflow then builds that commit again for the binaries it publishes.
   functional-tests:
     name: Build and functional tests
     uses: ./.github/workflows/build_and_functional_tests.yml
@@ -23,9 +24,43 @@ jobs:
     name: Host-side parser tests
     uses: ./.github/workflows/host_tests.yml
 
+  # The release is named by its tag, and the app reports the version of
+  # Cargo.toml: nothing is published unless they are the same.
+  version:
+    name: Tag matches the app's version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - run: git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+      - env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [[ "${version}" != "${TAG}" ]]; then
+            echo "::error::the tag is ${TAG} and Cargo.toml says ${version}" >&2
+            exit 1
+          fi
+          # Ledger's release workflow checks out the tag by its short name,
+          # which a branch of the same name would take: there must be none,
+          # and the tag must be the commit this run was started for.
+          if out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${TAG}" --silent 2>&1); then
+            echo "::error::a branch is named ${TAG} like the tag; delete or rename it" >&2
+            exit 1
+          elif ! grep -q "HTTP 404" <<< "${out}"; then
+            echo "${out}" >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse "refs/tags/${TAG}^{commit}")" != "${GITHUB_SHA}" ]]; then
+            echo "::error::the tag ${TAG} does not point at ${GITHUB_SHA}" >&2
+            exit 1
+          fi
+
   github-release:
     name: GitHub release using the reusable workflow
-    needs: [functional-tests, host-tests]
+    needs: [functional-tests, host-tests, version]
     uses: LedgerHQ/ledger-app-workflows/.github/workflows/reusable_app_release.yml@v1
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
@@ -37,9 +72,39 @@ jobs:
       app_ref_name: ${{ github.ref_name }}
       builder: 'ledger-app-builder'
 
+  # Ledger's workflow built whatever the tag's short name led to while it ran.
+  # The installers are attached only if that was still this run's commit.
+  tag-unchanged:
+    name: Tag still names the commit that was built
+    needs: github-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - run: git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+      - env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Ledger's release workflow checks out the tag by its short name,
+          # which a branch of the same name would take: there must be none,
+          # and the tag must be the commit this run was started for.
+          if out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${TAG}" --silent 2>&1); then
+            echo "::error::a branch is named ${TAG} like the tag; delete or rename it" >&2
+            exit 1
+          elif ! grep -q "HTTP 404" <<< "${out}"; then
+            echo "${out}" >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse "refs/tags/${TAG}^{commit}")" != "${GITHUB_SHA}" ]]; then
+            echo "::error::the tag ${TAG} does not point at ${GITHUB_SHA}" >&2
+            exit 1
+          fi
+
   sideload-installer:
     name: Attach the sideload installers to the release
-    needs: github-release
+    needs: [github-release, tag-unchanged]
     uses: ./.github/workflows/sideload_installer.yml
     permissions:
       contents: write
